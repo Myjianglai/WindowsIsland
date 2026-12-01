@@ -10,36 +10,39 @@ namespace Island.App.Providers;
 internal sealed class ChatWindowAlerts : IDisposable
 {
     private const int ShellFlash = 0x8006;
+    private const int WindowActivated = 4;
+    private const int RudeWindowActivated = 0x8004;
     private readonly HwndSource _window;
     private readonly IslandEventBus _events;
     private readonly uint _message = RegisterWindowMessage("SHELLHOOK");
     private readonly MessageSources _sources;
+    private readonly Action<string, long> _syncRead;
 
-    public ChatWindowAlerts(HwndSource window, IslandEventBus events, MessageSources sources)
+    public ChatWindowAlerts(HwndSource window, IslandEventBus events, MessageSources sources, Action<string, long> syncRead)
     {
         _window = window;
         _events = events;
         _sources = sources;
+        _syncRead = syncRead;
         if (_message != 0 && RegisterShellHookWindow(_window.Handle)) _window.AddHook(Handle);
     }
 
     private IntPtr Handle(IntPtr window, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
         var options = ActivityPanel.Options;
-        if (!options.Messages || message != _message || wparam.ToInt64() != ShellFlash) return IntPtr.Zero;
+        long code = wparam.ToInt64();
+        if (!options.Messages || message != _message || code is not (ShellFlash or WindowActivated or RudeWindowActivated))
+            return IntPtr.Zero;
+        long boundary = Stopwatch.GetTimestamp();
         GetWindowThreadProcessId(lparam, out uint pid);
         if (pid == 0) return IntPtr.Zero;
         try
         {
             using var process = Process.GetProcessById((int)pid);
-            string? source = process.ProcessName switch
-            {
-                "Weixin" or "WeChat" when options.WeChat => "微信",
-                "WXWork" or "WeCom" when options.WeCom => "企业微信",
-                _ => null
-            };
-            if (source is null) return IntPtr.Zero;
-            _sources.PublishChatAlert(_events, source, "有新提醒", null, fromFlash: true);
+            string? source = ChatSources.FromProcess(process.ProcessName)?.Name;
+            if (source is null || !ActivityPanel.ChannelEnabled(source)) return IntPtr.Zero;
+            if (code == ShellFlash) _sources.PublishChatAlert(_events, source, "有新提醒", null, fromFlash: true);
+            else _syncRead(source, boundary);
         }
         catch (ArgumentException) { }
         catch (InvalidOperationException) { }

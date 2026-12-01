@@ -38,6 +38,7 @@ internal sealed class GeneralSettings : ScrollViewer
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         var body = new StackPanel();
         Content = body;
+        var theme = Group("外观");
         var compact = Group("岛体外观");
         var display = Group("岛体显示");
         var expanded = Group("展开外观");
@@ -52,7 +53,8 @@ internal sealed class GeneralSettings : ScrollViewer
 
         var dockEdge = settings.Edge;
         var shape = settings.Shape;
-        var skin = new ComboBox { ItemsSource = new[] { "经典黑", "奶油" }, SelectedIndex = (int)settings.Skin };
+        var appearance = new IslandAppearanceSettings(settings, QueueApply);
+        theme.Children.Add(appearance);
         var oled = Check(settings.PixelShift);
         var minimal = Check(settings.Minimal);
         var compactQuotas = Check(settings.CompactQuotas);
@@ -121,7 +123,6 @@ internal sealed class GeneralSettings : ScrollViewer
         compact.Children.Add(dimensions);
         var scale = AppearanceSettings.Number(compact, "岛体大小", 80, 140, settings.Scale);
         var position = AppearanceSettings.Number(compact, "沿停靠边的位置", 0, 100, settings.Position);
-        compact.Children.Add(SettingsRows.Row("皮肤", skin));
         compact.Children.Add(SettingsRows.Row("OLED 像素偏移", oled));
         compact.Children.Add(SettingsRows.Row("极简模式", minimal));
 
@@ -205,7 +206,7 @@ internal sealed class GeneralSettings : ScrollViewer
         }
         BuildPages();
         SettingsRows.Section(expanded, "通用");
-        var startPage = new ComboBox { ItemsSource = new[] { "上次停留的页面" }.Concat(Enum.GetValues<IslandPage>().Select(PageLabel)),
+        var startPage = new ComboBox { ItemsSource = new[] { "主页（默认）" }.Concat(Enum.GetValues<IslandPage>().Select(PageLabel)),
             SelectedIndex = settings.ExpandPage is { } configuredPage ? (int)configuredPage + 1 : 0 };
         var rightClick = Check(settings.RightClickSettings);
         var wheel = settings.WheelAction;
@@ -225,7 +226,6 @@ internal sealed class GeneralSettings : ScrollViewer
             compactHeight.Value = defaults.CompactHeight;
             scale.Value = defaults.Scale;
             position.Value = defaults.Position;
-            skin.SelectedIndex = (int)defaults.Skin;
             oled.IsChecked = defaults.PixelShift;
             minimal.IsChecked = defaults.Minimal;
             compactQuotas.IsChecked = defaults.CompactQuotas;
@@ -264,6 +264,9 @@ internal sealed class GeneralSettings : ScrollViewer
             SettingsRows.SelectChoice(chartChoices, (int)defaults.ExpandedQuotaChart);
         }));
 
+        SettingsRows.Section(behavior, "展开与收起");
+        var motion = settings.Motion;
+        behavior.Children.Add(AppearanceSettings.MotionSettings(motion, value => { motion = value; QueueApply(); }));
         SettingsRows.Section(behavior, "窗口行为");
         var taskbar = Check(settings.InTaskbar);
         var topmost = Check(settings.AlwaysOnTop);
@@ -328,7 +331,7 @@ internal sealed class GeneralSettings : ScrollViewer
             toggle.Checked += (_, _) => QueueApply();
             toggle.Unchecked += (_, _) => QueueApply();
         }
-        foreach (var choice in new[] { skin, preview, monitor, clock, startPage })
+        foreach (var choice in new[] { preview, monitor, clock, startPage })
             choice.SelectionChanged += (_, _) => QueueApply();
         foreach (var slider in new[] { compactWidth, compactHeight, scale, position })
             slider.ValueChanged += (_, _) => QueueApply();
@@ -338,13 +341,13 @@ internal sealed class GeneralSettings : ScrollViewer
         void Apply()
         {
             _refresh = null;
-            _batterySettings.SetSkin((IslandSkin)skin.SelectedIndex);
-            var next = settings with
+            _batterySettings.SetSkin(appearance.Value.Skin);
+            var next = appearance.Value with
             {
                 Edge = dockEdge, Position = (int)position.Value, Scale = (int)scale.Value,
                 AutoCompactWidth = autoWidth.IsChecked == true, CompactWidth = (int)compactWidth.Value,
                 CompactHeight = (int)compactHeight.Value,
-                Skin = (IslandSkin)skin.SelectedIndex, Shape = shape,
+                Shape = shape, Motion = motion,
                 InTaskbar = taskbar.IsChecked == true, AlwaysOnTop = topmost.IsChecked == true,
                 HideForFullscreen = fullscreen.IsChecked == true, IndicatorWhenMaximized = maximized.IsChecked == true,
                 CompactClock = compactClock.IsChecked == true,
@@ -414,6 +417,8 @@ internal sealed class GeneralSettings : ScrollViewer
 
     public static string PageLabel(IslandPage page) => page switch
     {
+        IslandPage.Home => "主页",
+        IslandPage.Calendar => "日历",
         IslandPage.Music => "音乐", IslandPage.Clipboard => "剪贴板", IslandPage.Quota => "AI 额度", IslandPage.Agent => "AI 会话",
         IslandPage.Devices => "设备电量", IslandPage.Shelf => "文件中转", IslandPage.Todo => "待办清单",
         IslandPage.Xiaohongshu => "小红书", IslandPage.Messages => "消息", _ => "系统监控"

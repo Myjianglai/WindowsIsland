@@ -16,6 +16,12 @@ internal static class ClipboardSettings
     public static ClipboardOptions Options { get; private set; } = Load();
     public static bool Enabled { get; private set; } = SettingsStore.SourceEnabled(new SettingsStore().LoadSources(), ClipboardProvider.SourceId);
     public static event Action? Changed;
+    public static void SyncEnabled(bool enabled)
+    {
+        if (Enabled == enabled) return;
+        Enabled = enabled;
+        Changed?.Invoke();
+    }
     public static Func<ClipboardOptions, bool>? BindShortcut;
 
     private static ClipboardOptions Load()

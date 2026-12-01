@@ -18,19 +18,24 @@ using Island.Core.Events;
 
 namespace Island.App.UI;
 
+internal enum MessageReminder { Panel, Compact, Banner }
+
 internal sealed record ActivityOptions(bool Enabled = true, bool Codex = true, bool Claude = true,
     bool Compact = true, bool Completed = true, bool Attention = true, bool Sound = false,
     bool Approval = false, bool Todo = true, bool Messages = true, int Seconds = 5,
     bool CarryTodo = true, bool Pomodoro = false, int PomodoroMinutes = 25,
-    bool Qq = true, bool WeChat = true, bool WeChatPreview = false, bool Mail = true, bool WeCom = true);
+    bool Qq = true, bool WeChat = true, bool WeChatPreview = false, bool Mail = true, bool WeCom = true,
+    bool Qwen = true, bool ApprovalInForeground = true, bool ReplyMarkers = false,
+    string[]? ExtraChats = null, MessageReminder Reminder = MessageReminder.Panel, bool CopyVerificationCode = true,
+    bool ClearOpenedMessage = true, Dictionary<string, bool>? MessageDetails = null);
 
 internal sealed record AgentActivity(string Id, string Source, string Title, string State, string Detail,
     string Request, DateTimeOffset Time, string? Model = null, string? Tool = null, string? Prompt = null,
     bool Archived = false, string? Workspace = null, string? WindowKey = null, string? HostPath = null,
     int HostPid = 0, string? Answer = null, string? Effort = null, string? Permission = null,
-    string? TranscriptPath = null);
+    string? TranscriptPath = null, string? ReplyMarker = null);
 
-internal sealed class ActivityPanel
+internal sealed partial class ActivityPanel
 {
     private static readonly string Folder = Path.Combine(LocalDataStore.DirectoryPath, "agent");
     private readonly Dictionary<(string, string), AgentActivity> _sessions = new();
@@ -43,19 +48,30 @@ internal sealed class ActivityPanel
         string.IsNullOrWhiteSpace(item.WindowKey) ? item.Id : item.WindowKey);
     private sealed record MessageEntry(IslandEvent Event, DateTimeOffset ReceivedAt, long ReceivedTick, bool Unread);
     private readonly List<MessageEntry> _history = new();
-    private static readonly string[] MessageChannels = ["微信", "QQ", "邮箱", "企业微信"];
-    private string _messageChannel = "微信";
+    private static readonly string[] MessageChannels = ["微信", "QQ", "邮箱", .. ChatSources.All.Select(source => source.Name)
+        .Where(name => name is not ("微信" or "QQ"))];
+    private string _messageChannel = "全部";
     public Action? OpenMessageSettings { get; set; }
     public IslandEvent? Latest => Options.Messages ? _history.FirstOrDefault(x => x.Unread)?.Event : null;
+    public int PreviewMessageCount => _history.Count(entry => entry.Unread);
     public int UnreadCount => Options.Messages ? _history.Count(x => x.Unread) : 0;
     public IslandEvent? CompactMessage => Options.Messages &&
         _history.FirstOrDefault(x => x.Unread) is { } latest &&
-        System.Diagnostics.Stopwatch.GetElapsedTime(latest.ReceivedTick) < TimeSpan.FromSeconds(5)
+        System.Diagnostics.Stopwatch.GetElapsedTime(latest.ReceivedTick) < TimeSpan.FromSeconds(Options.Seconds)
             ? latest.Event : null;
     public event Action? UnreadChanged;
+    public event Action? MessageDetailsChanged;
     public void OpenLatestChannel()
     {
-        if (Latest is { } latest) _messageChannel = latest.Source;
+        _messageChannel = "全部";
+
+        RenderMessages();
+    }
+
+    public void OpenAllMessages()
+    {
+
+        _messageChannel = "全部";
         RenderMessages();
     }
     private DateTimeOffset _lastHeartbeat;
@@ -90,7 +106,7 @@ internal sealed class ActivityPanel
             QuotaSummary.Children.Add(row);
         }
     }
-    public StackPanel Messages { get; } = new();
+    public Grid Messages { get; } = new();
     public AgentActivity[] Running => _sessions.Values.Where(x => Visible(x) && !x.Archived && x.State is "运行中" or "待确认")
         .OrderByDescending(x => x.Time).ToArray();
 
@@ -108,7 +124,23 @@ internal sealed class ActivityPanel
         RefreshCodexTitles();
         Render();
         RenderMessages();
-        SettingsChanged += () => { Render(); RenderMessages(); };
+        SettingsChanged += () =>
+        {
+            bool detailsChanged = false;
+            for (int index = 0; index < _history.Count; index++)
+            {
+                var entry = _history[index];
+                var filtered = FilterMessageDetails(entry.Event);
+                if (!ReferenceEquals(filtered, entry.Event))
+                {
+                    _history[index] = entry with { Event = filtered };
+                    detailsChanged = true;
+                }
+            }
+            Render();
+            RenderMessages();
+            if (detailsChanged) MessageDetailsChanged?.Invoke();
+        };
     }
 
     private static ActivityOptions Load()
@@ -117,7 +149,11 @@ internal sealed class ActivityPanel
         catch (Exception) { return new(); }
     }
 
-    private static bool Visible(AgentActivity x) => Options.Enabled && (x.Source == "Codex" ? Options.Codex : Options.Claude);
+    private static bool SourceEnabled(string source) => source switch
+    {
+        "Codex" => Options.Codex, "Claude" => Options.Claude, "Qwen" => Options.Qwen, _ => false
+    };
+    private static bool Visible(AgentActivity x) => Options.Enabled && SourceEnabled(x.Source);
 
     private void SaveSessions()
     {
@@ -209,9 +245,20 @@ internal sealed class ActivityPanel
                 try { activity = JsonSerializer.Deserialize<AgentActivity>(File.ReadAllText(path)); }
                 catch (JsonException) { activity = null; }
                 File.Delete(path);
-                if (activity is null || string.IsNullOrEmpty(activity.Id) || activity.Source is not ("Codex" or "Claude") ||
+                if (activity is null || string.IsNullOrEmpty(activity.Id) ||
                     activity.Title is null || !Visible(activity) || DateTimeOffset.UtcNow - activity.Time > SessionRetention) continue;
                 var age = DateTimeOffset.UtcNow - activity.Time;
+                if (activity.State == "待确认" && !Options.ApprovalInForeground && activity.HostPid > 0 &&
+                    GetWindowThreadProcessId(GetForegroundWindow(), out var foreground) != 0 &&
+                    foreground == activity.HostPid && Reply(activity, "terminal"))
+                    activity = activity with { State = "请查看终端", Request = "", Detail = "" };
+                if (Options.ReplyMarkers && activity.State == "已完成")
+                    activity = activity with { State = activity.ReplyMarker switch
+                    {
+                        "↩" => "等你回复",
+                        "…" => "运行中",
+                        _ => activity.State
+                    } };
                 if (activity.State == "待确认" && age > TimeSpan.FromSeconds(60))
                     activity = activity with { State = "请查看终端", Request = "", Detail = "" };
                 var key = SessionKey(activity);
@@ -254,7 +301,8 @@ internal sealed class ActivityPanel
                 catch (UnauthorizedAccessException) { }
                 bool announce = !restoring && age <= TimeSpan.FromMinutes(3);
                 if (announce && Options.Sound && previous?.State != activity.State) System.Media.SystemSounds.Asterisk.Play();
-                if (announce && (activity.State == "已完成" && Options.Completed || activity.State is "出错" or "待确认" && Options.Attention))
+                if (announce && (activity.State == "待确认" && CanReply(activity) || activity.State == "已完成" && Options.Completed ||
+                    activity.State is "出错" or "待确认" or "等你回复" && Options.Attention))
                     publish(new IslandEvent(activity.Source, IslandEventType.Notification, activity.State,
                         activity.Title, timeout: TimeSpan.FromSeconds(Options.Seconds)));
                 Render();
@@ -330,144 +378,191 @@ internal sealed class ActivityPanel
         return null;
     }
 
-    public void Record(IslandEvent message)
+    public bool Record(IslandEvent message)
     {
-        if (!Options.Messages || !ChannelEnabled(message.Source)) return;
-        _history.Insert(0, new MessageEntry(message, DateTimeOffset.Now, System.Diagnostics.Stopwatch.GetTimestamp(), true));
+        if (!Options.Messages || !ChannelEnabled(message.Source)) return false;
+        _history.Insert(0, new MessageEntry(FilterMessageDetails(message), DateTimeOffset.Now, System.Diagnostics.Stopwatch.GetTimestamp(), true));
         if (_history.Count > 100) _history.RemoveAt(100);
         RenderMessages();
         UnreadChanged?.Invoke();
+        return true;
     }
 
-    private static bool ChannelEnabled(string channel) => channel switch
+    internal static bool ChannelEnabled(string channel) => channel switch
     {
-        "微信" => Options.WeChat, "QQ" => Options.Qq, "邮箱" => Options.Mail, "企业微信" => Options.WeCom, _ => false
+        "微信" => Options.WeChat, "QQ" => Options.Qq, "邮箱" => Options.Mail, "企业微信" => Options.WeCom,
+        _ => Options.ExtraChats?.Contains(channel) == true
     };
 
-    private void RenderMessages()
+    public static bool IsMessageChannel(string source) => MessageChannels.Contains(source);
+
+    internal static bool ShowsMessageDetails(string source) =>
+        Options.MessageDetails?.TryGetValue(source, out bool enabled) == true ? enabled :
+        source == "微信" ? Options.WeChatPreview : source is "QQ" or "邮箱" or "企业微信";
+
+    private static IslandEvent FilterMessageDetails(IslandEvent item) =>
+        ShowsMessageDetails(item.Source) || item is { Title: "有新提醒", Subtitle: null } ? item :
+        new IslandEvent(item.Source, item.Type, "有新提醒", iconKey: item.IconKey, timeout: item.Timeout);
+
+    private static ActivityOptions SetChannel(string source, bool enabled) => source switch
     {
-        Messages.Children.Clear();
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var power = ExpandedTabs.MakeFlatButton("⏻");
-        bool enabled = ChannelEnabled(_messageChannel);
-        string powerLabel = $"{(enabled ? "关闭" : "开启")}{_messageChannel}通知";
-        power.ToolTip = powerLabel;
-        power.SetResourceReference(Control.ForegroundProperty, enabled ? "AccountGreen" : IslandTheme.Muted);
-        System.Windows.Automation.AutomationProperties.SetName(power, powerLabel);
-        power.Click += (_, _) =>
+        "微信" => Options with { WeChat = enabled }, "QQ" => Options with { Qq = enabled },
+        "企业微信" => Options with { WeCom = enabled }, "邮箱" => Options with { Mail = enabled },
+        _ => Options with { ExtraChats = (Options.ExtraChats ?? []).Where(name => name != source)
+            .Concat(enabled ? [source] : Array.Empty<string>()).ToArray() }
+    };
+
+    public FrameworkElement NewMessagesView(Action openAll, Action dismissed, bool single = false, IslandEvent? demo = null)
+    {
+        if (single)
         {
-            var next = _messageChannel switch
-            {
-                "微信" => Options with { WeChat = !Options.WeChat },
-                "QQ" => Options with { Qq = !Options.Qq },
-                "邮箱" => Options with { Mail = !Options.Mail },
-                _ => Options with { WeCom = !Options.WeCom }
-            };
-            try { LocalDataStore.WriteProtected("activity.bin", next); }
-            catch (Exception) { power.ToolTip = "无法保存通知设置"; return; }
-            Options = next;
-            SettingsChanged?.Invoke();
-        };
-        DockPanel.SetDock(power, Dock.Right);
-        header.Children.Add(power);
+            if (demo is not null) return CreateMessageCard(new MessageEntry(demo, DateTimeOffset.Now, 0, true), dismissed, demo: true);
+            if (_history.FirstOrDefault(item => item.Unread) is { } newest) return CreateMessageCard(newest, dismissed);
+        }
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+        var all = ExpandedTabs.MakeFlatButton("全部消息  ›");
+        all.Click += (_, _) => openAll();
+        DockPanel.SetDock(all, Dock.Right);
+        header.Children.Add(all);
         var read = ExpandedTabs.MakeFlatButton("✓✓");
         read.ToolTip = "全部已读并清空";
         System.Windows.Automation.AutomationProperties.SetName(read, "全部已读并清空");
-        read.IsEnabled = _history.Count > 0;
-        read.Click += (_, _) => { _history.Clear(); RenderMessages(); UnreadChanged?.Invoke(); };
+        read.IsEnabled = PreviewMessageCount > 0;
+        read.Click += (_, _) =>
+        {
+            if (demo is null)
+            {
+                _history.Clear();
+                RenderMessages();
+                UnreadChanged?.Invoke();
+            }
+            dismissed();
+        };
         DockPanel.SetDock(read, Dock.Right);
         header.Children.Add(read);
-        if (_messageChannel == "邮箱")
+        var title = ExpandedTabs.Label("新消息", 13, IslandTheme.Muted);
+        title.FontWeight = FontWeights.SemiBold;
+        title.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(title);
+        var latest = new StackPanel();
+        if (demo is not null)
+            latest.Children.Add(CreateMessageCard(new MessageEntry(demo, DateTimeOffset.Now, 0, true), dismissed, demo: true));
+        else
+            foreach (var entry in _history.Where(item => item.Unread).Take(8))
+                latest.Children.Add(CreateMessageCard(entry, dismissed));
+        if (latest.Children.Count == 0)
         {
-            var settings = ExpandedTabs.MakeFlatButton("⚙");
-            settings.ToolTip = "管理邮箱连接";
-            settings.Click += (_, _) => OpenMessageSettings?.Invoke();
-            DockPanel.SetDock(settings, Dock.Right);
-            header.Children.Add(settings);
+            var empty = ExpandedTabs.Label("暂无新消息", 13, IslandTheme.Muted);
+            empty.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.Margin = new Thickness(0, 24, 0, 0);
+            latest.Children.Add(empty);
         }
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (string channel in MessageChannels)
+        DockPanel.SetDock(header, Dock.Top);
+        return new DockPanel { Children = { header, new ScrollViewer { Content = latest, MaxHeight = 155,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto } } };
+    }
+
+    private Button CreateMessageCard(MessageEntry entry, Action? dismissed = null, bool demo = false)
+    {
+        var item = entry.Event;
+        var titleRow = new DockPanel();
+        var time = ExpandedTabs.Label(entry.ReceivedAt.ToString("HH:mm"), 11, IslandTheme.Muted);
+        DockPanel.SetDock(time, Dock.Right);
+        titleRow.Children.Add(time);
+        var icon = SourceIcon(item.IconKey ?? item.Source);
+        icon.Width = icon.Height = 24;
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 0, 10, 0);
+        var hasSummary = !string.IsNullOrWhiteSpace(item.Subtitle);
+        var title = ExpandedTabs.Label(hasSummary ? item.Title : item.Source, 14);
+        title.FontWeight = FontWeights.SemiBold;
+        titleRow.Children.Add(title);
+        var description = ExpandedTabs.Label(hasSummary ? item.Subtitle! : item.Title,
+            12, IslandTheme.Muted);
+        description.TextWrapping = TextWrapping.Wrap;
+        description.MaxHeight = 56;
+        description.Margin = new Thickness(0, 4, 0, 0);
+        var card = ExpandedTabs.MakeButton("");
+        DockPanel.SetDock(icon, Dock.Left);
+        card.Content = new DockPanel { Children = { icon, new StackPanel { Children = { titleRow, description } } } };
+        card.Padding = new Thickness(12, 10, 12, 10);
+        card.Margin = new Thickness(0, 0, 0, 6);
+        card.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        card.Cursor = System.Windows.Input.Cursors.Hand;
+        card.Focusable = true;
+        System.Windows.Automation.AutomationProperties.SetName(card, $"{item.Source} · {item.Title}");
+        card.Click += async (_, _) =>
         {
-            var tab = ExpandedTabs.MakeFlatButton("");
-            System.Windows.Automation.AutomationProperties.SetName(tab, channel);
-            var contents = new StackPanel { Orientation = Orientation.Horizontal };
-            contents.Children.Add(SourceIcon(channel));
-            contents.Children.Add(ExpandedTabs.Label(channel, 12, channel == _messageChannel ? IslandTheme.Ink : IslandTheme.Muted));
-            if (_history.Any(entry => entry.Unread && entry.Event.Source == channel))
-            {
-                var dot = ExpandedTabs.Label(" •", 12, "AccountGreen");
-                contents.Children.Add(dot);
-            }
-            tab.Content = contents;
-            if (channel == _messageChannel) tab.SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
-            tab.Click += (_, _) => { _messageChannel = channel; RenderMessages(); };
-            tabs.Children.Add(tab);
-        }
-        header.Children.Add(tabs);
-        Messages.Children.Add(header);
-        var rule = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 8) };
-        rule.SetResourceReference(Border.BackgroundProperty, IslandTheme.Edge);
-        Messages.Children.Add(rule);
-        var rows = new StackPanel();
-        foreach (var entry in _history.Where(x => x.Event.Source == _messageChannel))
+            var open = demo ? System.Threading.Tasks.Task.CompletedTask : OpenMessageAsync(entry);
+            dismissed?.Invoke();
+            await open;
+        };
+        if (VerificationCode(item) is { } code)
         {
-            var item = entry.Event;
-            var titleRow = new DockPanel();
-            var time = ExpandedTabs.Label(entry.ReceivedAt.ToString("HH:mm"), 11, IslandTheme.Muted);
-            DockPanel.SetDock(time, Dock.Right);
-            titleRow.Children.Add(time);
-            var icon = SourceIcon(item.Source);
-            DockPanel.SetDock(icon, Dock.Left);
-            titleRow.Children.Add(icon);
-            var title = ExpandedTabs.Label(item.Source, 13);
-            title.FontWeight = FontWeights.SemiBold;
-            titleRow.Children.Add(title);
-            var description = ExpandedTabs.Label(string.IsNullOrWhiteSpace(item.Subtitle) ? item.Title : $"{item.Title}\n{item.Subtitle}",
-                12, IslandTheme.Muted);
-            description.TextWrapping = TextWrapping.Wrap;
-            description.MaxHeight = 56;
-            description.Margin = new Thickness(4, 5, 0, 0);
-            var card = ExpandedTabs.MakeButton("");
-            card.Content = new StackPanel { Children = { titleRow, description } };
-            card.Padding = new Thickness(10, 7, 10, 8);
-            card.Margin = new Thickness(0, 0, 0, 6);
-            card.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            card.Cursor = System.Windows.Input.Cursors.Hand;
-            card.Focusable = true;
-            System.Windows.Automation.AutomationProperties.SetName(card, $"{item.Source} · {item.Title}");
-            card.Click += async (_, _) => await OpenMessageAsync(entry);
-            rows.Children.Add(card);
+            var copy = VerificationCopyButton(code);
+            DockPanel.SetDock(copy, Dock.Right);
+            titleRow.Children.Insert(1, copy);
         }
-        if (rows.Children.Count == 0)
+        return card;
+    }
+
+    private static Button VerificationCopyButton(string code)
+    {
+        var copy = new Button { Content = $"复制 {code}", Foreground = Brushes.WhiteSmoke,
+            FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0), Cursor = System.Windows.Input.Cursors.Hand };
+        var face = new FrameworkElementFactory(typeof(Border), "CopyFace");
+        face.SetValue(Border.BackgroundProperty, SettingsRows.Brush("#2C2D30"));
+        face.SetValue(Border.CornerRadiusProperty, new CornerRadius(13));
+        face.SetValue(Border.PaddingProperty, new Thickness(10, 5, 10, 5));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        face.AppendChild(presenter);
+        var template = new ControlTemplate(typeof(Button)) { VisualTree = face };
+        foreach (var property in new[] { UIElement.IsMouseOverProperty, UIElement.IsKeyboardFocusedProperty })
         {
-            bool needsMail = _messageChannel == "邮箱" && MessageSources.Accounts.Length == 0;
-            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 32, 0, 0) };
-            var icon = SourceIcon(_messageChannel);
-            icon.Width = icon.Height = 30;
-            icon.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Children.Add(icon);
-            var caption = ExpandedTabs.Label(needsMail ? "还没有连接邮箱" : "暂无消息", 13, IslandTheme.Muted);
-            caption.Margin = new Thickness(0, 7, 0, 5);
-            caption.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Children.Add(caption);
-            if (needsMail)
-            {
-                var configure = ExpandedTabs.MakeButton("在设置中添加邮箱");
-                configure.Click += (_, _) => OpenMessageSettings?.Invoke();
-                empty.Children.Add(configure);
-            }
-            rows.Children.Add(empty);
+            var trigger = new Trigger { Property = property, Value = true };
+            trigger.Setters.Add(new Setter(Border.BackgroundProperty, SettingsRows.Brush("#414348"), "CopyFace"));
+            template.Triggers.Add(trigger);
         }
-        Messages.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 170, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        copy.Template = template;
+        System.Windows.Automation.AutomationProperties.SetName(copy, "复制验证码");
+        copy.Click += (_, e) =>
+        {
+            e.Handled = true;
+            try { Clipboard.SetText(code); copy.Content = "已复制"; }
+            catch (ExternalException) { copy.Content = "复制失败"; }
+        };
+        return copy;
+    }
+
+    private static string? VerificationCode(IslandEvent item)
+    {
+        if (!Options.CopyVerificationCode) return null;
+        return ExtractVerificationCode(item.Title + " " + item.Subtitle);
+    }
+
+    internal static string? ExtractVerificationCode(string text)
+    {
+        const string label = @"(?:验证码|校验码|verification\s+code|security\s+code|one[- ]time (?:code|password|passcode)|\bOTP\b)";
+        var match = System.Text.RegularExpressions.Regex.Match(text,
+            $@"(?:{label}[^0-9]{{0,24}}(?<!\d)(\d{{4,8}})(?!\d)|(?<!\d)(\d{{4,8}})(?!\d)\s+(?:is your\s+)?{label})",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return !match.Success ? null : match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
     }
 
     private async System.Threading.Tasks.Task OpenMessageAsync(MessageEntry entry)
     {
-        if (!_history.Remove(entry)) return;
+        if (!_history.Contains(entry)) return;
+        if (Options.ClearOpenedMessage) _history.Remove(entry);
+        else if (entry.Unread) _history[_history.IndexOf(entry)] = entry with { Unread = false };
         RenderMessages();
         UnreadChanged?.Invoke();
         var item = entry.Event;
         if (item.Source is "微信" or "企业微信" && await ChatClientWindow.OpenAsync(item.Source)) return;
+        if (ChatSources.ByName(item.Source) is not null && item.Source is not ("微信" or "企业微信") &&
+            OpenMessageSource(item.Source)) return;
         var title = ExpandedTabs.Label(item.Title, 16);
         title.FontWeight = FontWeights.SemiBold;
         title.TextWrapping = TextWrapping.Wrap;
@@ -502,6 +597,7 @@ internal sealed class ActivityPanel
             if (opened && dialog.IsVisible) dialog.Close();
             else { open.Content = "无法打开来源应用"; open.IsEnabled = false; }
         };
+        if (VerificationCode(item) is { } code) actions.Children.Add(VerificationCopyButton(code));
         actions.Children.Add(open);
         actions.Children.Add(close);
         dialog.ShowDialog();
@@ -509,10 +605,7 @@ internal sealed class ActivityPanel
 
     private static bool OpenMessageSource(string source)
     {
-        string[] names = source switch
-        {
-            "QQ" => ["QQ"], "邮箱" => ["olk", "OUTLOOK"], _ => []
-        };
+        string[] names = source == "邮箱" ? ["olk", "OUTLOOK"] : ChatSources.ByName(source)?.Processes ?? [];
         foreach (string name in names)
         {
             foreach (var process in Process.GetProcessesByName(name))
@@ -678,7 +771,7 @@ internal sealed class ActivityPanel
                 highlight.BorderBrush = Brushes.Transparent;
             };
             rows.Children.Add(highlight);
-            if (!Options.Approval || !Guid.TryParseExact(item.Request, "N", out _)) continue;
+            if (!CanReply(item)) continue;
             var input = new TextBox { Text = item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 85, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             rows.Children.Add(input);
@@ -688,12 +781,7 @@ internal sealed class ActivityPanel
                 var button = ExpandedTabs.MakeFlatButton(caption);
                 button.Click += (_, _) =>
                 {
-                    if (DateTimeOffset.UtcNow - item.Time >= TimeSpan.FromSeconds(58)) return;
-                    try { LocalDataStore.WriteAtomic(Path.Combine(Folder, item.Request + ".reply"), System.Text.Encoding.ASCII.GetBytes(decision)); }
-                    catch (IOException) { input.ToolTip = "无法提交决定，请在终端处理"; return; }
-                    catch (UnauthorizedAccessException) { input.ToolTip = "无法提交决定，请在终端处理"; return; }
-                    _sessions[SessionKey(item)] = item with { Request = "", State = decision == "terminal" ? "请查看终端" : "运行中" };
-                    Render();
+                    if (!Decide(item, decision)) input.ToolTip = "无法提交决定，请在终端处理";
                 };
                 actions.Children.Add(button);
             }
@@ -704,7 +792,7 @@ internal sealed class ActivityPanel
             var empty = ExpandedTabs.Label("最近 2 小时没有 Agent 会话", 14);
             empty.FontWeight = FontWeights.SemiBold;
             empty.TextAlignment = TextAlignment.Center;
-            var help = ExpandedTabs.Label("在 Codex 或 Claude Code 中开始对话后，会话会显示在这里", 12, IslandTheme.Muted);
+            var help = ExpandedTabs.Label("在 Codex、Claude Code 或 Qwen Code 中开始对话后，会话会显示在这里", 12, IslandTheme.Muted);
             help.TextAlignment = TextAlignment.Center;
             help.TextWrapping = TextWrapping.Wrap;
             help.Margin = new Thickness(0, 5, 0, 0);
@@ -837,21 +925,37 @@ internal sealed class ActivityPanel
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
 
     private static Brush StatusColor(string state) => SettingsRows.Brush(state switch
     {
-        "运行中" => "#35C874", "待确认" or "请查看终端" => "#F2A742", "出错" => "#F46B76", _ => "#9297A2"
+        "运行中" => "#35C874", "待确认" or "请查看终端" or "等你回复" => "#F2A742", "出错" => "#F46B76", _ => "#9297A2"
     });
 
     public static FrameworkElement SourceIcon(string source)
     {
-        string? file = source switch { "Codex" => "openai.ico", "Claude" => "claude.ico", "微信" => "wechat.ico",
-            "QQ" => "qq.ico", "企业微信" => "wecom.ico", _ => null };
+        string? file = source switch
+        {
+            "Codex" => "openai.ico", "Claude" => "claude.ico",
+            "微信" => "MessageBrands/wechat.png", "企业微信" => "MessageBrands/wecom.png", "QQ" => "MessageBrands/qq.png",
+            "邮箱" => "MessageBrands/mail.png", "QQ 邮箱" => "MessageBrands/mail-qq.png",
+            "Gmail" => "MessageBrands/mail-gmail.png", "网易邮箱" => "MessageBrands/mail-netease.png",
+            "Outlook" => "MessageBrands/mail-outlook.png", "钉钉" => "MessageBrands/dingtalk.png", "飞书" => "MessageBrands/feishu.png",
+            "TIM" => "MessageBrands/tim.png", "Telegram" => "MessageBrands/telegram.png",
+            "Discord" => "MessageBrands/discord.png", "WhatsApp" => "MessageBrands/whatsapp.png",
+            "Qwen" => "AgentBrands/qwen.png", "OpenCode" => "AgentBrands/opencode.png", "Copilot" => "AgentBrands/copilot.png",
+            "WorkBuddy" => "AgentBrands/workbuddy.png", "CodeBuddy" => "AgentBrands/codebuddy.png", "Qoder" => "AgentBrands/qoder.png",
+            "Cursor" => "AgentBrands/cursor.png", "Trae" or "TraeCN" => "AgentBrands/trae.png", "DeepSeek" => "AgentBrands/dsh.png",
+            "Antigravity" => "AgentBrands/antigravity.png", "ZCode" => "AgentBrands/zcode.png", "Kimi" => "AgentBrands/kimi-code.png",
+            "MiMo" => "AgentBrands/mimo.png", "Grok" => "AgentBrands/grok.png", "Droid" => "AgentBrands/droid.png",
+            "Pi" => "AgentBrands/pi.png", _ => null
+        };
         if (file is not null)
         {
             try
             {
-                var icon = new BitmapImage(new Uri($"pack://application:,,,/Assets/{file}"));
+                var icon = new BitmapImage(new Uri($"pack://application:,,,/Island;component/Assets/{file}"));
                 return new Image { Source = icon, Width = 16, Height = 16, ToolTip = source,
                     Margin = new Thickness(3, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
             }
@@ -865,11 +969,36 @@ internal sealed class ActivityPanel
         return fallback;
     }
 
-    public static FrameworkElement Settings(string page)
+    public static FrameworkElement AgentSettings()
+    {
+        string[] sections = ["钩子与代理", "连接与扩展", "审批", "显示与提醒"];
+        var pages = sections.Select(section => Settings("AI 会话", section)).ToArray();
+        var body = new ContentControl { Content = pages[0],
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch };
+        var tabs = SettingsRows.Choices(0, index => body.Content = pages[index], sections);
+        tabs.Margin = new Thickness(0, 0, 0, 16);
+        DockPanel.SetDock(tabs, Dock.Top);
+        return new DockPanel { Children = { tabs, body } };
+    }
+
+    public static FrameworkElement MessageSettings()
+    {
+        var sources = Settings("消息", "来源");
+        var reminders = Settings("消息", "提醒方式");
+        var body = new ContentControl { Content = sources, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch };
+        var tabs = SettingsRows.Choices(0, index => body.Content = index == 0 ? sources : reminders, "来源", "提醒方式");
+        tabs.Margin = new Thickness(0, 0, 0, 16);
+        DockPanel.SetDock(tabs, Dock.Top);
+        return new DockPanel { Children = { tabs, body } };
+    }
+
+    public static FrameworkElement Settings(string page, string? agentSection = null)
     {
         var rows = new StackPanel();
-        SettingsRows.Section(rows, page);
-        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = SettingsRows.Muted,
+            Margin = new Thickness(0, 8, 0, 0) };
         void Save(ActivityOptions options)
         {
             try
@@ -882,35 +1011,62 @@ internal sealed class ActivityPanel
             }
             catch (Exception) { status.Text = "无法保存设置"; }
         }
-        void Toggle(string caption, bool value, Func<bool, ActivityOptions> change)
+        void Toggle(string caption, bool value, Func<bool, ActivityOptions> change, Panel? target = null)
         {
             var check = new CheckBox { IsChecked = value };
             check.Checked += (_, _) => Save(change(true));
             check.Unchecked += (_, _) => Save(change(false));
-            rows.Children.Add(SettingsRows.Row(caption, check));
-        }
-        if (page == "AI 会话")
-        {
-            Toggle("启用 AI Agent 状态灯", Options.Enabled, x => Options with { Enabled = x });
-            var install = new Button { Content = "安装 / 修复生命周期钩子" };
-            install.Click += (_, _) =>
+            var label = new TextBlock { Text = caption };
+            if (target is not null)
             {
-                try { InstallHooks(); status.Text = "已安装。请重新启动工具，并在 Codex 中信任钩子。"; }
-                catch (Exception ex) { status.Text = $"钩子安装失败 · {ex.Message}"; }
-            };
-            rows.Children.Add(install);
-            SettingsRows.Section(rows, "会话来源");
-            Toggle("Codex", Options.Codex, x => Options with { Codex = x });
-            Toggle("Claude Code", Options.Claude, x => Options with { Claude = x });
-            SettingsRows.Section(rows, "小岛显示与提醒");
+                var icon = SourceIcon(caption == "Claude Code" ? "Claude" : caption);
+                icon.Margin = new Thickness(0, 0, 8, 0);
+                label.Inlines.InsertBefore(label.Inlines.FirstInline, new System.Windows.Documents.InlineUIContainer(icon)
+                { BaselineAlignment = BaselineAlignment.Center });
+            }
+            (target ?? rows).Children.Add(SettingsRows.Row(label, check));
+        }
+        if (agentSection == "钩子与代理")
+        {
+            SettingsRows.Section(rows, "AI Agent 状态灯");
+            Toggle("启用 AI Agent 状态灯", Options.Enabled, x => Options with { Enabled = x });
+            rows.Children.Add(BuildHookSettings(Save));
+        }
+        else if (agentSection == "连接与扩展")
+        {
+            rows.Children.Add(BuildConnections(Save));
+        }
+
+        else if (agentSection == "显示与提醒")
+        {
+            SettingsRows.Section(rows, "收起时显示");
             Toggle("运行时显示会话标题和数量", Options.Compact, x => Options with { Compact = x });
+            SettingsRows.Section(rows, "提醒");
             Toggle("会话完成时提醒", Options.Completed, x => Options with { Completed = x });
             Toggle("等待确认或出错时提醒", Options.Attention, x => Options with { Attention = x });
             Toggle("提示音", Options.Sound, x => Options with { Sound = x });
-            Toggle("在岛上审批 Codex 和 Claude Code 请求", Options.Approval, x => Options with { Approval = x });
+        }
+        else if (agentSection == "审批")
+        {
+            SettingsRows.Section(rows, "在岛上审批");
+            Toggle("在岛上允许或拒绝 Agent 的操作", Options.Approval, x => Options with { Approval = x });
+            Toggle("终端在前台时也在岛上弹出", Options.ApprovalInForeground, x => Options with { ApprovalInForeground = x });
+            SettingsRows.Section(rows, "AI Agent 审批卡片");
+            foreach (var (caption, key) in new[] { ("允许", "Y"), ("拒绝", "N"), ("到终端", "T") })
+            {
+                var keys = new StackPanel { Orientation = Orientation.Horizontal };
+                foreach (var name in new[] { "Ctrl", "Alt", key })
+                    keys.Children.Add(new Border { Background = SettingsRows.Field, BorderBrush = SettingsRows.Rule,
+                        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 3, 7, 3),
+                        Margin = new Thickness(4, 0, 0, 0), Child = new TextBlock { Text = name } });
+                rows.Children.Add(SettingsRows.Row(caption, keys));
+            }
+            rows.Children.Add(new TextBlock { Text = "快捷键仅在审批卡片显示时注册。关闭前台弹出后，已识别的前台终端会自行处理审批。",
+                Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
         }
         else if (page == "待办")
         {
+            SettingsRows.Section(rows, "待办管理");
             Toggle("启用待办", Options.Todo, x => Options with { Todo = x });
             SettingsRows.Section(rows, "任务");
             Toggle("未完成任务顺延至今天", Options.CarryTodo, x => Options with { CarryTodo = x });
@@ -920,17 +1076,94 @@ internal sealed class ActivityPanel
             minutes.ValueChanged += (_, _) => Save(Options with { PomodoroMinutes = (int)minutes.Value });
             rows.Children.Add(SettingsRows.Row("番茄钟时长（分钟）", minutes));
         }
+        else if (agentSection == "提醒方式")
+        {
+            SettingsRows.Section(rows, "新消息提示");
+            rows.Children.Add(BuildMessageReminderPreview(Save));
+        }
         else
         {
-            Toggle("记录岛上消息", Options.Messages, x => Options with { Messages = x });
-            var duration = new Slider { Minimum = 2, Maximum = 20, Value = Options.Seconds, IsSnapToTickEnabled = true, TickFrequency = 1 };
-            duration.ValueChanged += (_, _) => Save(Options with { Seconds = (int)duration.Value });
-            rows.Children.Add(SettingsRows.Row("岛上通知停留时长（秒）", duration));
-            SettingsRows.Section(rows, "QQ 与微信");
-            Toggle("接收 QQ 消息", Options.Qq, x => Options with { Qq = x });
-            Toggle("接收微信提醒", Options.WeChat, x => Options with { WeChat = x });
-            Toggle("接收企业微信提醒", Options.WeCom, x => Options with { WeCom = x });
-            Toggle("显示微信系统通知内容", Options.WeChatPreview, x => Options with { WeChatPreview = x });
+            var summary = new TextBlock { Foreground = SettingsRows.Ink, FontSize = 16, FontWeight = FontWeights.SemiBold };
+            var icons = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            void UpdateCount()
+            {
+                var active = Options.Messages ? MessageChannels.Where(ChannelEnabled).ToArray() : [];
+                summary.Text = Options.Messages ? $"已开 {active.Length} 个来源" : "消息提醒已关闭";
+                icons.Children.Clear();
+                foreach (var source in active.Take(4)) icons.Children.Add(SourceIcon(source));
+            }
+            UpdateCount();
+            var enabled = new CheckBox { IsChecked = Options.Messages };
+            enabled.Click += (_, _) =>
+            {
+                Save(Options with { Messages = enabled.IsChecked == true });
+                enabled.IsChecked = Options.Messages;
+                UpdateCount();
+            };
+            var overview = new StackPanel { Children = { summary, new TextBlock { Foreground = SettingsRows.Muted,
+                Text = "消息来自系统通知或任务栏提醒，仅保留在本次运行的内存中。", TextWrapping = TextWrapping.Wrap } } };
+            rows.Children.Add(MessageSourceRow(new DockPanel { Children = { icons, overview } }, enabled, "启用消息提醒"));
+            void AddChannel(string source, Panel target)
+            {
+                var check = new CheckBox { IsChecked = ChannelEnabled(source) };
+                var subtitle = new TextBlock { Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap };
+                var details = new CheckBox();
+                void RefreshSource()
+                {
+                    check.IsChecked = ChannelEnabled(source);
+                    details.IsChecked = ShowsMessageDetails(source);
+                    details.IsEnabled = ChannelEnabled(source);
+                    subtitle.Text = source == "邮箱"
+                        ? MessageSources.Accounts.Length == 0 ? "还没有添加邮箱" : $"已添加 {MessageSources.Accounts.Length} 个邮箱"
+                        : ShowsMessageDetails(source) ? "有内容时显示联系人和消息摘要" : "只提示有新消息";
+                }
+                check.Click += (_, _) => { Save(SetChannel(source, check.IsChecked == true)); RefreshSource(); UpdateCount(); };
+                details.Click += (_, _) =>
+                {
+                    var choices = new Dictionary<string, bool>(Options.MessageDetails ?? new()) { [source] = details.IsChecked == true };
+                    Save(Options with { MessageDetails = choices });
+                    RefreshSource();
+                };
+                RefreshSource();
+                var icon = SourceIcon(source);
+                icon.Width = icon.Height = 24;
+                icon.Margin = new Thickness(0, 0, 12, 0);
+                var label = new StackPanel { Children = { new TextBlock { Text = source, Foreground = SettingsRows.Ink,
+                    FontSize = 15, FontWeight = FontWeights.SemiBold }, subtitle } };
+                target.Children.Add(MessageSourceRow(new DockPanel { Children = { icon, label } }, check, $"接收{source}消息", inGroup: true));
+                if (source == "邮箱") target.Children.Add(MailConfiguration(check, RefreshSource));
+                var detailsLabel = new StackPanel { Children = { new TextBlock { Text = "显示联系人和消息摘要", Foreground = SettingsRows.Ink },
+                    new TextBlock { Text = source == "邮箱" ? "显示发件人和邮件主题。" : "仅显示 Windows 通知中提供的内容。任务栏闪烁时显示通用提醒。",
+                        Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap } } };
+                var detailRow = MessageSourceRow(detailsLabel, details, $"{source}：显示联系人和消息摘要");
+                detailRow.Background = SettingsRows.Field;
+                detailRow.Margin = new Thickness(36, 0, 10, 8);
+                detailRow.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(CheckBox.IsChecked)) { Source = check,
+                    Converter = new BooleanToVisibilityConverter() });
+                target.Children.Add(detailRow);
+            }
+            SettingsRows.Section(rows, "常用");
+            var common = new StackPanel();
+            foreach (string source in new[] { "QQ", "微信", "邮箱" }) AddChannel(source, common);
+            rows.Children.Add(WrapMessageSources(common));
+            SettingsRows.Section(rows, "更多聊天软件");
+            var otherSources = ChatSources.All.Where(source => source.Name is not ("QQ" or "微信")).ToArray();
+            var hidden = new StackPanel();
+            var additional = new StackPanel();
+            var running = Process.GetProcesses().Select(process =>
+            {
+                using (process)
+                {
+                    try { return ChatSources.FromProcess(process.ProcessName)?.Name; }
+                    catch (InvalidOperationException) { return null; }
+                }
+            }).OfType<string>().ToHashSet();
+            foreach (var source in otherSources)
+                AddChannel(source.Name, running.Contains(source.Name) || ChannelEnabled(source.Name) ? additional : hidden);
+            if (hidden.Children.Count > 0)
+                additional.Children.Add(new Expander { Header = $"还有 {hidden.Children.Count / 2} 个来源", Content = hidden,
+                    Foreground = SettingsRows.Muted, Margin = new Thickness(12, 8, 12, 10) });
+            rows.Children.Add(WrapMessageSources(additional));
             var access = new Button { Content = "请求 Windows 通知访问权限" };
             access.Click += async (_, _) =>
             {
@@ -943,64 +1176,36 @@ internal sealed class ActivityPanel
                 catch (Exception) { status.Text = "当前运行环境无法请求 Windows 通知访问权限"; }
             };
             rows.Children.Add(access);
-            SettingsRows.Section(rows, "邮箱");
-            Toggle("启用邮箱", Options.Mail, x => Options with { Mail = x });
-            var accounts = new StackPanel();
-            rows.Children.Add(accounts);
-            void RefreshAccounts()
-            {
-                accounts.Children.Clear();
-                foreach (var account in MessageSources.Accounts)
-                {
-                    var disconnect = new Button { Content = "断开" };
-                    disconnect.Click += (_, _) =>
-                    {
-                        try { MessageSources.Remove(account.Address); RefreshAccounts(); }
-                        catch (Exception) { status.Text = "无法移除邮箱"; }
-                    };
-                    accounts.Children.Add(SettingsRows.Row(account.Address, disconnect));
-                }
-            }
-            RefreshAccounts();
-            SettingsRows.Section(rows, "添加邮箱");
-            var address = new TextBox();
-            var secret = new PasswordBox();
-            var host = new TextBox { ToolTip = "可选，默认 imap.邮箱域名，端口默认 993" };
-            rows.Children.Add(SettingsRows.Row("邮箱地址", address));
-            rows.Children.Add(SettingsRows.Row("邮箱授权码", secret));
-            rows.Children.Add(SettingsRows.Row("IMAP 服务器", host));
-            var connect = new Button { Content = "连接邮箱" };
-            connect.Click += async (_, _) =>
-            {
-                var email = address.Text.Trim();
-                if (!System.Net.Mail.MailAddress.TryCreate(email, out var parsed) || parsed.Address != email ||
-                    string.IsNullOrWhiteSpace(secret.Password))
-                { status.Text = "请输入邮箱地址和授权码"; return; }
-                var server = host.Text.Trim();
-                if (server.Length == 0) server = "imap." + parsed.Host;
-                if (!Uri.TryCreate("imaps://" + server, UriKind.Absolute, out var endpoint) ||
-                    endpoint.UserInfo.Length != 0 || endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 ||
-                    endpoint.Fragment.Length != 0)
-                { status.Text = "请输入 IMAP 主机名，可附带端口"; return; }
-                connect.IsEnabled = false;
-                try
-                {
-                    await MessageSources.ConnectAsync(new MailAccount(email, secret.Password, endpoint.Host,
-                        endpoint.Port < 0 ? 993 : endpoint.Port));
-                    secret.Clear();
-                    RefreshAccounts();
-                    status.Text = "邮箱连接成功";
-                }
-                catch (Exception) { status.Text = "连接失败，请检查 IMAP 服务器、邮箱地址和授权码"; }
-                finally { connect.IsEnabled = true; }
-            };
-            rows.Children.Add(connect);
+
         }
         rows.Children.Add(status);
         return new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
-    private static void InstallHooks()
+    private static Border WrapMessageSources(UIElement content) => new()
+    {
+        Child = content, Background = SettingsRows.Surface, BorderBrush = SettingsRows.Rule,
+        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(3)
+    };
+
+    private static Border MessageSourceRow(UIElement content, CheckBox toggle, string accessibleName, bool inGroup = false)
+    {
+        SettingsRows.StyleToggle(toggle, accessibleName);
+        toggle.VerticalAlignment = VerticalAlignment.Center;
+        toggle.Margin = new Thickness(12, 0, 0, 0);
+        DockPanel.SetDock(toggle, Dock.Right);
+        var row = WrapMessageSources(new DockPanel { Children = { toggle, content } });
+        row.Padding = new Thickness(14, 10, 14, 10);
+        if (inGroup)
+        {
+            row.BorderThickness = new Thickness(0, 0, 0, 1);
+            row.CornerRadius = new CornerRadius(0);
+            row.Background = Brushes.Transparent;
+        }
+        return row;
+    }
+
+    private static void InstallHooks(AgentTool[] tools)
     {
         LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options));
         string script = Path.Combine(Folder, "agent-hook.ps1");
@@ -1008,11 +1213,8 @@ internal sealed class ActivityPanel
         using var buffer = new MemoryStream();
         resource.CopyTo(buffer);
         LocalDataStore.WriteAtomic(script, new byte[] { 0xef, 0xbb, 0xbf }.Concat(buffer.ToArray()).ToArray());
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string codex = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(home, ".codex");
-        string claude = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(home, ".claude");
-        Install(Path.Combine(codex, "hooks.json"), "Codex", ["UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest"]);
-        Install(Path.Combine(claude, "settings.json"), "Claude", ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest"]);
+        foreach (var tool in tools)
+            Install(Path.Combine(tool.Directory, tool.HookFile!), tool.Id, tool.Events!);
 
         void Install(string path, string source, string[] events)
         {
@@ -1037,5 +1239,5 @@ internal sealed class ActivityPanel
     }
 
     private static byte[] ApprovalSources(ActivityOptions options) => System.Text.Encoding.ASCII.GetBytes(
-        options is { Enabled: true, Approval: true } ? $"{(options.Codex ? "Codex" : "")},{(options.Claude ? "Claude" : "")}" : "");
+        options is { Enabled: true, Approval: true } ? $"{(options.Codex ? "Codex" : "")},{(options.Claude ? "Claude" : "")},{(options.Qwen ? "Qwen" : "")}" : "");
 }

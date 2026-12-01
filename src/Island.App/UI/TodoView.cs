@@ -276,7 +276,10 @@ internal sealed class TodoView : Grid
         };
     }
 
-    private TodoItem[] ItemsOn(DateTime date)
+    internal bool AddCalendarTodo(DateTime day, string title) =>
+        Replace(new TodoItem(Guid.NewGuid(), title, null, 0, PlannedDay: DateOnly.FromDateTime(day)));
+
+    internal TodoItem[] ItemsOn(DateTime date)
     {
         var now = new DateTimeOffset(date);
         var day = DateOnly.FromDateTime(date);

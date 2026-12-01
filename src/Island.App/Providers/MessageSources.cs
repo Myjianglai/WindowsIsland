@@ -36,6 +36,15 @@ internal sealed class MessageSources
     }
     public static MailAccount[] Accounts { get; private set; } = Load();
 
+    public static string MailBrand(string address) => address.Split('@')[^1].ToLowerInvariant() switch
+    {
+        "qq.com" or "foxmail.com" => "QQ 邮箱",
+        "163.com" or "126.com" or "yeah.net" => "网易邮箱",
+        "gmail.com" or "googlemail.com" => "Gmail",
+        "outlook.com" or "hotmail.com" or "live.com" => "Outlook",
+        _ => "邮箱"
+    };
+
     private static MailAccount[] Load()
     {
         try { return LocalDataStore.ReadProtected<MailAccount[]>("mail-accounts.bin") ?? []; }
@@ -77,7 +86,7 @@ internal sealed class MessageSources
         while (await timer.WaitForNextTickAsync(token))
         {
             var options = ActivityPanel.Options;
-            if (options.Messages && (options.Qq || options.WeChat || options.WeCom))
+            if (options.Messages && ChatSources.All.Any(source => ActivityPanel.ChannelEnabled(source.Name)))
             {
                 try
                 {
@@ -86,17 +95,10 @@ internal sealed class MessageSources
                     foreach (var item in items)
                     {
                         if (!_seen.Add(item.Id) || !_toastInitialized) continue;
-                        var app = item.AppInfo.DisplayInfo.DisplayName.Trim().ToUpperInvariant();
-                        string? source = app switch
-                        {
-                            "微信" or "WECHAT" or "WEIXIN" when options.WeChat => "微信",
-                            "企业微信" or "WECOM" or "WXWORK" or "WECHAT WORK" when options.WeCom => "企业微信",
-                            "QQ" when options.Qq => "QQ",
-                            _ => null
-                        };
-                        if (source is null) continue;
+                        var source = ChatSources.FromToast(item.AppInfo.DisplayInfo.DisplayName)?.Name;
+                        if (source is null || !ActivityPanel.ChannelEnabled(source)) continue;
                         var lines = item.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric)?.GetTextElements();
-                        bool preview = source != "微信" || options.WeChatPreview;
+                        bool preview = ActivityPanel.ShowsMessageDetails(source);
                         var title = preview ? lines?.FirstOrDefault()?.Text : null;
                         PublishChatAlert(events, source,
                             string.IsNullOrWhiteSpace(title) ? "收到一条新消息" : title,
@@ -107,6 +109,7 @@ internal sealed class MessageSources
                 }
                 catch (Exception) when (!token.IsCancellationRequested) { _toastInitialized = false; }
             }
+            else _toastInitialized = false;
             if (++tick % 10 != 1 || !options.Messages || !options.Mail) continue;
             foreach (var account in Accounts)
             {
@@ -120,11 +123,37 @@ internal sealed class MessageSources
                     if (_mailSeen.TryGetValue(account.Address, out var previous))
                         foreach (var uid in unread.Except(previous).Take(10))
                         {
-                            var summary = (await client.Inbox.FetchAsync(new[] { uid }, MessageSummaryItems.Envelope, timeout.Token))
-                                .FirstOrDefault()?.Envelope;
-                            events.TryPublish(new IslandEvent("邮箱", IslandEventType.Mail,
-                                string.IsNullOrWhiteSpace(summary?.Subject) ? "收到新邮件" : summary.Subject,
-                                summary?.From.ToString() ?? account.Address, timeout: TimeSpan.FromSeconds(options.Seconds)));
+                            bool details = ActivityPanel.ShowsMessageDetails("邮箱");
+                            string sender = "邮箱";
+                            string? description = null;
+                            if (details)
+                            {
+                                var fields = MessageSummaryItems.Envelope;
+                                if (options.CopyVerificationCode) fields |= MessageSummaryItems.BodyStructure;
+                                var summary = (await client.Inbox.FetchAsync(new[] { uid }, fields, timeout.Token)).FirstOrDefault();
+                                var envelope = summary?.Envelope;
+                                sender = envelope?.From.Mailboxes.FirstOrDefault() is { } mailbox
+                                    ? string.IsNullOrWhiteSpace(mailbox.Name) ? mailbox.Address : mailbox.Name : account.Address;
+                                description = string.IsNullOrWhiteSpace(envelope?.Subject) ? "收到新邮件" : envelope.Subject;
+                                if (options.CopyVerificationCode && ActivityPanel.ExtractVerificationCode(description) is null &&
+                                    (summary?.TextBody ?? summary?.HtmlBody) is { Octets: <= 65536 } part)
+                                {
+                                    try
+                                    {
+                                        if (await client.Inbox.GetBodyPartAsync(uid, part, timeout.Token) is MimeKit.TextPart content)
+                                        {
+                                            var body = content.IsHtml
+                                                ? System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(content.Text, "<[^>]*>", " "))
+                                                : content.Text;
+                                            if (ActivityPanel.ExtractVerificationCode(body) is { } code)
+                                                description += $" · 验证码 {code}";
+                                        }
+                                    }
+                                    catch (Exception) when (!token.IsCancellationRequested) { }
+                                }
+                            }
+                            events.TryPublish(new IslandEvent("邮箱", IslandEventType.Mail, details ? sender : "有新提醒",
+                                description, iconKey: MailBrand(account.Address), timeout: TimeSpan.FromSeconds(options.Seconds)));
                         }
                     _mailSeen[account.Address] = unread;
                 }

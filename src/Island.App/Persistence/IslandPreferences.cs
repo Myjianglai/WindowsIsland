@@ -8,8 +8,10 @@ using Island.Core.Events;
 namespace Island.App.Persistence;
 
 internal enum DockEdge { Top, Left, Right, Bottom }
-internal enum IslandPage { Overview, Music, Clipboard, Quota, Devices, Shelf, Todo, Xiaohongshu, Messages, Agent }
-internal enum IslandSkin { Dark, Cream }
+internal enum IslandPage { Overview, Music, Clipboard, Quota, Devices, Shelf, Todo, Xiaohongshu, Messages, Agent, Home, Calendar }
+internal enum IslandSkin { Dark, Cream, Light, System }
+internal enum IslandMotion { Spring, Smooth, Fast, Bouncy, None }
+internal enum IslandMaterial { Solid, Frosted, ClearGlass, TintedGlass, Iridescent, SmokyGlass, Slate }
 internal enum IslandShape { Capsule, Notch, Indicator }
 internal enum MusicPreview { Off, Cover, Rhythm, Track, Lyric }
 internal enum NotchItem { Quotas, Music, System, Clock, Devices, Shelf, Todo }
@@ -47,6 +49,13 @@ internal sealed record IslandPreferences
     public bool PixelShift { get; init; }
     public bool Minimal { get; init; }
     public IslandSkin Skin { get; init; }
+    public IslandMotion Motion { get; init; }
+    public IslandMaterial Material { get; init; }
+    public string? IslandBackground { get; init; }
+    public string? IslandText { get; init; }
+    public string? IslandAccent { get; init; }
+    public int IslandOpacity { get; init; } = 100;
+    public int ExpandedRadius { get; init; } = 23;
     public IslandShape Shape { get; init; } = IslandShape.Notch;
     public bool InTaskbar { get; init; }
     public bool AlwaysOnTop { get; init; } = true;
@@ -84,7 +93,7 @@ internal sealed record IslandPreferences
     public bool NeteaseOnlineLyrics { get; init; }
     public bool GeneralOnlineLyrics { get; init; }
     public PagePreference[] Pages { get; init; } =
-        Enum.GetValues<IslandPage>().Select(DefaultPage).ToArray();
+        Enum.GetValues<IslandPage>().OrderBy(page => page != IslandPage.Home).Select(DefaultPage).ToArray();
 
     private static PagePreference DefaultPage(IslandPage page) => new(page, page != IslandPage.Xiaohongshu);
 
@@ -110,13 +119,21 @@ internal sealed record IslandPreferences
         {
             if (!pages.Any(item => item.Page == page))
             {
-                pages.Add(DefaultPage(page));
+                if (page == IslandPage.Home) pages.Insert(0, DefaultPage(page));
+                else pages.Add(DefaultPage(page));
             }
         }
         return this with
         {
             Edge = Enum.IsDefined(Edge) ? Edge : DockEdge.Top,
             Skin = Enum.IsDefined(Skin) ? Skin : IslandSkin.Dark,
+            Motion = Enum.IsDefined(Motion) ? Motion : IslandMotion.Spring,
+            Material = Enum.IsDefined(Material) ? Material : IslandMaterial.Solid,
+            IslandBackground = NormalizeColor(IslandBackground),
+            IslandText = NormalizeColor(IslandText),
+            IslandAccent = NormalizeColor(IslandAccent),
+            IslandOpacity = Math.Clamp(IslandOpacity, 55, 100),
+            ExpandedRadius = Math.Clamp(ExpandedRadius, 0, 32),
             Shape = Enum.IsDefined(Shape) ? Shape : IslandShape.Capsule,
             CompactMusic = Enum.IsDefined(CompactMusic) ? CompactMusic : MusicPreview.Off,
             ExpandPage = ExpandPage is { } opening && Enum.IsDefined(opening) ? opening : null,
@@ -138,5 +155,12 @@ internal sealed record IslandPreferences
             AvoidApps = (AvoidApps ?? []).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray(),
             LyricsFolder = LyricsFolder ?? ""
         };
+    }
+
+    internal static string? NormalizeColor(string? value)
+    {
+        value = value?.Trim();
+        return value is { Length: 7 } && value[0] == '#' && value.Skip(1).All(Uri.IsHexDigit)
+            ? value.ToUpperInvariant() : null;
     }
 }

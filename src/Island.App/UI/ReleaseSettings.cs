@@ -42,7 +42,7 @@ internal sealed class ReleaseSettings : StackPanel
         var downloadBar = new ProgressBar
         {
             Height = 8, Maximum = 100, Margin = new Thickness(0, 14, 0, 0), Visibility = Visibility.Collapsed,
-            Foreground = SettingsRows.Brush("#226BDC"), Background = SettingsRows.Rule
+            Foreground = SettingsRows.Accent, Background = SettingsRows.Rule
         };
         System.Windows.Automation.AutomationProperties.SetName(downloadBar, "更新下载进度");
         Children.Add(downloadBar);

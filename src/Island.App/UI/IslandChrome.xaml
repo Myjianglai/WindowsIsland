@@ -169,6 +169,86 @@
     <Setter Property="Foreground" Value="White" />
     <Setter Property="Padding" Value="14,4" />
   </Style>
+  <Style x:Key="MessageToolbarButton" TargetType="Button">
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="Margin" Value="3,0,0,0" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Face" Background="Transparent" CornerRadius="9">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource IslandMessageCard}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource IslandMessageCard}" />
+            </Trigger>
+            <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource Self}}" Value="True">
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource IslandMessageCard}" />
+            </DataTrigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="MessageMenuItem" TargetType="MenuItem">
+    <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="MenuItem">
+          <Border x:Name="Face" Background="Transparent" CornerRadius="6" Padding="9,5" MinHeight="29">
+            <DockPanel>
+              <Grid DockPanel.Dock="Left" Width="22" Margin="0,0,4,0">
+                <ContentPresenter ContentSource="Icon" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                <TextBlock x:Name="Tick" Text="✓" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" />
+              </Grid>
+              <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True" />
+            </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsHighlighted" Value="True">
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource IslandMessageCard}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Face" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="MessageReaderMenu" TargetType="ContextMenu">
+    <Style.Resources>
+      <Style TargetType="Separator">
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Separator">
+              <Border Height="1" Margin="8,4" Background="{DynamicResource IslandEdge}" />
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </Style.Resources>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ContextMenu">
+          <Border Padding="5" CornerRadius="12" BorderThickness="1"
+                  Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="420">
+              <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+            </ScrollViewer>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="IslandFlatButton" TargetType="Button" BasedOn="{StaticResource IslandButton}">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Template">

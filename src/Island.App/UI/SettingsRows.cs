@@ -3,15 +3,80 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Automation;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Collections.Generic;
+using Island.App.Persistence;
 
 namespace Island.App.UI;
 
 internal static class SettingsRows
 {
-    public static readonly Brush Ink = Brush("#202938");
-    public static readonly Brush Muted = Brush("#606B7D");
-    public static readonly Brush Rule = Brush("#E3E6EC");
-    public static readonly Brush Canvas = Brush("#F8F8FA");
+    private static readonly List<SolidColorBrush> ThemeColors = new();
+    public static readonly SolidColorBrush Ink = LiveBrush();
+    public static readonly SolidColorBrush Muted = LiveBrush();
+    public static readonly SolidColorBrush Rule = LiveBrush();
+    public static readonly SolidColorBrush Canvas = LiveBrush();
+    public static readonly SolidColorBrush Surface = LiveBrush();
+    public static readonly SolidColorBrush Accent = LiveBrush();
+    public static readonly SolidColorBrush Hover = LiveBrush();
+    public static readonly SolidColorBrush Selection = LiveBrush();
+    public static readonly SolidColorBrush Field = LiveBrush();
+    public static readonly SolidColorBrush Track = LiveBrush();
+    public static readonly SolidColorBrush Grip = LiveBrush();
+    public static readonly SolidColorBrush MailInset = LiveBrush();
+    public static readonly SolidColorBrush MailField = LiveBrush();
+
+    private static SolidColorBrush LiveBrush()
+    {
+        var colorSource = new SolidColorBrush();
+        ThemeColors.Add(colorSource);
+        var brush = new SolidColorBrush();
+        BindingOperations.SetBinding(brush, SolidColorBrush.ColorProperty,
+            new Binding(nameof(SolidColorBrush.Color)) { Source = colorSource, Mode = BindingMode.OneWay });
+        return brush;
+    }
+
+    static SettingsRows() => ApplyTheme(new IslandPreferences());
+
+    public static void RegisterTheme(ResourceDictionary resources)
+    {
+        resources["SettingsInk"] = Ink;
+        resources["SettingsMuted"] = Muted;
+        resources["SettingsRule"] = Rule;
+        resources["SettingsSurface"] = Surface;
+        resources["SettingsAccent"] = Accent;
+        resources["SettingsHover"] = Hover;
+        resources["SettingsSelection"] = Selection;
+        resources["SettingsField"] = Field;
+        resources["SettingsTrack"] = Track;
+        resources["SettingsGrip"] = Grip;
+        resources["MailField"] = MailField;
+    }
+
+    public static void ApplyTheme(IslandPreferences preferences)
+    {
+        var skin = IslandTheme.ResolveSkin(preferences.Skin);
+        string[] colors = skin switch
+        {
+            IslandSkin.Light => ["#202B36", "#506373", "#CBD6E0", "#EFF3F8", "#FFFFFF", "#236A9C",
+                "#E4EDF5", "#D6E8F5", "#F2F6FA", "#DDE6EE", "#7A95AC", "#F5F5F6", "#E9EAED"],
+            IslandSkin.Cream => ["#352820", "#68584A", "#DACDBD", "#F6F0E6", "#FFFBF4", "#875326",
+                "#F2E7D8", "#EDDDC8", "#FAF3EA", "#EDE1D2", "#A68D72", "#F6EFE5", "#EDE3D7"],
+            _ => ["#E8EDF5", "#A7B5C6", "#344253", "#15171B", "#202329", "#83D6F5",
+                "#2B3039", "#243548", "#202F3F", "#1C2229", "#6B8598", "#242526", "#303133"]
+        };
+        if (preferences.IslandAccent is { } accent) colors[5] = accent;
+        for (int i = 0; i < colors.Length; i++)
+            ThemeColors[i].Color = (Color)ColorConverter.ConvertFromString(colors[i]);
+    }
+
+    public static TextBlock Icon(string glyph, Brush? foreground = null)
+    {
+        var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            Width = 24, FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+        if (foreground is not null) icon.Foreground = foreground;
+        return icon;
+    }
 
     public static void Section(Panel panel, string title)
     {
@@ -19,7 +84,7 @@ internal static class SettingsRows
         {
             Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 26, 0, 0),
             Padding = new Thickness(0, 0, 0, 8), BorderBrush = Rule, BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new TextBlock { Text = title, Foreground = Muted, FontSize = 12 }
+            Child = new TextBlock { Text = title, Foreground = Ink, FontSize = 13, FontWeight = FontWeights.SemiBold }
         });
     }
 
@@ -57,15 +122,16 @@ internal static class SettingsRows
             control.Width = 250;
         if (control is Slider)
             control.Width = 220;
-        System.Windows.Automation.AutomationProperties.SetName(control, title.Text);
+        AutomationProperties.SetName(control, title.Text);
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition());
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(control, 1);
         columns.Children.Add(title);
         columns.Children.Add(control);
-        var row = new Border { BorderBrush = Rule, BorderThickness = new Thickness(0, 0, 0, 1),
-            MinHeight = 46, Padding = new Thickness(0, 6, 0, 6), Child = columns };
+        var row = new Border { BorderBrush = Rule, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+            Background = Surface, Margin = new Thickness(0, 0, 0, 4),
+            MinHeight = 46, Padding = new Thickness(12, 6, 12, 6), Child = columns };
         row.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(UIElement.Visibility)) { Source = title });
         return row;
     }
@@ -90,7 +156,7 @@ internal static class SettingsRows
             group.Children.Add(button);
         }
         return new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(3),
-            Background = Brush("#ECEEF2"), Child = group };
+            Background = Surface, Child = group };
     }
 
     public static void SelectChoice(Border choices, int index) =>

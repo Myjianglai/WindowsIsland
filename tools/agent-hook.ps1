@@ -1,4 +1,4 @@
-param([ValidateSet('Claude', 'Codex')][string]$Source)
+param([ValidateSet('Claude', 'Codex', 'Qwen')][string]$Source)
 $ErrorActionPreference = 'Stop'
 try {
     [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -49,8 +49,8 @@ try {
         for ($depth = 0; $ancestor -and $depth -lt 15; $depth++) {
             if ($Source -eq 'Claude' -and !$sessionProcess -and
                 ($ancestor.Name -eq 'claude.exe' -or $ancestor.Name -eq 'node.exe')) { $sessionProcess = $ancestor }
-            if ($ancestor.Name -match '^(orca|WindowsTerminal|wezterm-gui|Code|Cursor|powershell|pwsh|cmd)\.exe$' -and
-                [int]$ancestor.ProcessId -ne $PID -and (!$hostProcess -or $ancestor.Name -match '^(orca|WindowsTerminal|wezterm-gui|Code|Cursor)\.exe$')) {
+            if ($ancestor.Name -match '^(orca|WindowsTerminal|wezterm-gui|Code|Cursor|Windsurf|Trae|powershell|pwsh|cmd)\.exe$' -and
+                [int]$ancestor.ProcessId -ne $PID -and (!$hostProcess -or $ancestor.Name -match '^(orca|WindowsTerminal|wezterm-gui|Code|Cursor|Windsurf|Trae)\.exe$')) {
                 $hostProcess = $ancestor
                 if ($ancestor.Name -eq 'orca.exe') { break }
             }
@@ -92,7 +92,8 @@ try {
             }
         } catch {}
     }
-    $answer = ([string]$payload.last_assistant_message -replace '\s+', ' ').Trim()
+    $rawAnswer = ([string]$payload.last_assistant_message).TrimEnd()
+    $answer = ($rawAnswer -replace '\s+', ' ').Trim()
     if ($answer.Length -gt 240) { $answer = $answer.Substring(0, 240) }
     $id = [Guid]::NewGuid().ToString('N')
     $data = @{ Id = $session; Source = $Source; Title = $title; State = $state
@@ -100,7 +101,7 @@ try {
         Model = [string]$model; Effort = $effort; Permission = $permission; TranscriptPath = $transcriptPath
         Tool = [string]$payload.tool_name; Prompt = [string]$prompt; Workspace = [string]$payload.cwd
         WindowKey = [string]$windowKey; HostPath = [string]$hostPath; HostPid = $hostPid
-        Answer = $answer }
+        Answer = $answer; ReplyMarker = if ($rawAnswer -match '(?:^|\r?\n)\s*([↩…✓])$') { $Matches[1] } else { '' } }
     $temp = Join-Path $folder "$id.tmp"
     [IO.File]::WriteAllText($temp, ($data | ConvertTo-Json -Compress))
     [IO.File]::Move($temp, (Join-Path $folder "$id.event"))

@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using Island.App.Persistence;
 
@@ -14,6 +15,43 @@ namespace Island.App.UI;
 
 internal static class AppearanceSettings
 {
+    public static FrameworkElement MotionSettings(IslandMotion selected, Action<IslandMotion> select)
+    {
+        var shell = new Border { Width = 84, Height = 20, Background = SettingsRows.Brush("#101216"),
+            CornerRadius = new CornerRadius(9), HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 0, 0) };
+        var stage = new Border { Height = 93, CornerRadius = new CornerRadius(8), Background = SettingsRows.Field,
+            ClipToBounds = true, Child = shell, Margin = new Thickness(0, 7, 0, 5) };
+        bool expanded = false;
+        void Preview(bool open)
+        {
+            expanded = open;
+            var timing = IslandMotionTiming.For(selected, open, SystemParameters.ClientAreaAnimation);
+            double width = shell.Width, height = shell.Height;
+            var radius = shell.CornerRadius;
+            shell.Width = open ? 206 : 84;
+            shell.Height = open ? 61 : 20;
+            shell.CornerRadius = new CornerRadius(open ? 14 : 9);
+            shell.BeginAnimation(FrameworkElement.WidthProperty, timing.Width == 0 ? null :
+                IslandMotionTiming.Dimension(width, shell.Width, timing.Width, timing.Rebound));
+            shell.BeginAnimation(FrameworkElement.HeightProperty, timing.Height == 0 ? null :
+                IslandMotionTiming.Dimension(height, shell.Height, timing.Height, 0));
+            shell.BeginAnimation(Border.CornerRadiusProperty, timing.Radius == 0 ? null :
+                new IslandCornerAnimation { From = radius, Duration = TimeSpan.FromMilliseconds(timing.Radius), FillBehavior = FillBehavior.Stop });
+        }
+        var choices = SettingsRows.Choices((int)selected, index =>
+        {
+            selected = (IslandMotion)index;
+            select(selected);
+            Preview(!expanded);
+        }, "弹簧", "柔滑", "快速", "Q 弹", "无动画");
+        var replay = new Button { Content = "预览展开／收起", HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 3, 0, 5) };
+        replay.Click += (_, _) => Preview(!expanded);
+        return new StackPanel { Children = { new TextBlock { Text = "开合动画", Foreground = SettingsRows.Ink,
+            Margin = new Thickness(0, 8, 0, 7), FontWeight = FontWeights.SemiBold }, choices, stage, replay } };
+    }
+
     public static UniformGrid ShapeCards(IslandShape[] shapes, IslandShape selected, Action<IslandShape> select)
     {
         var cards = new UniformGrid { Rows = 1, Margin = new Thickness(-5, 8, -5, 0) };

@@ -20,6 +20,8 @@ internal sealed class ExpandedTabs : DockPanel
     private const string Muted = IslandTheme.Muted;
     private readonly Border _page = new();
     private readonly SystemDashboard _home = new();
+    private readonly IslandHome _dashboard;
+    private readonly CalendarAgenda _calendar;
     private readonly StackPanel _music = new();
     private readonly ClipboardHistoryView _clipboard = new();
     private readonly Grid _clipboardPage = new();
@@ -33,6 +35,16 @@ internal sealed class ExpandedTabs : DockPanel
     public XiaohongshuPage Xiaohongshu { get; } = new();
     public bool IsWebPage => ReferenceEquals(_page.Child, Xiaohongshu);
     public bool IsTodoPage => ReferenceEquals(_page.Child, _todo);
+    public double PreferredWidth => _selectedPage switch
+    {
+        IslandPage.Home => IslandHome.BoardWidth + 30,
+        IslandPage.Calendar => 960,
+        IslandPage.Xiaohongshu => 780,
+        IslandPage.Todo or IslandPage.Agent => 670,
+        IslandPage.Messages => 940,
+        IslandPage.Clipboard => 630,
+        _ => 570
+    };
     public event Action? ExpandedLayoutChanged;
     private readonly Dictionary<IslandPage, (Button Button, FrameworkElement Page)> _pages = new();
     private readonly StackPanel _navigation = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -57,19 +69,27 @@ internal sealed class ExpandedTabs : DockPanel
     private IReadOnlyList<IslandAction> _mediaActions = [];
     private IslandPreferences _preferences = new();
     private QuotaSnapshot _quotaSnapshot = new([]);
-    private IslandPage _selectedPage = IslandPage.Quota;
+    private IslandPage _selectedPage = IslandPage.Home;
+    public bool IsHomePage => _selectedPage == IslandPage.Home;
+    public bool IsCalendarPage => _selectedPage == IslandPage.Calendar;
+    public bool IsMessagesPage => _selectedPage == IslandPage.Messages;
+    public Border DragGrip { get; }
     private MediaSnapshot? _seeking;
     private string? _seekTrack;
     private bool _volumeDragging;
     private long _lastVolumeRead;
 
-    public bool IsEditing => IsMouseCaptureWithin || _todo.HoldsKeyboard || _todo.IsDatePickerOpen;
-    public bool IsEditingTodo => _todo.HoldsKeyboard;
-    public void ReleaseTodoEditorFocus(bool outsideWindow = false) => _todo.ReleaseEditorFocus(outsideWindow);
+    public bool IsEditing => IsMouseCaptureWithin || _todo.HoldsKeyboard || _todo.IsDatePickerOpen || _dashboard.Countdown.IsEditing || _calendar.IsEditing;
+    public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing;
+    public void ReleaseTodoEditorFocus(bool outsideWindow = false)
+    {
+        _todo.ReleaseEditorFocus(outsideWindow);
+        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); }
+    }
     public event Action<bool> TodoEditingChanged
     {
-        add => _todo.EditingChanged += value;
-        remove => _todo.EditingChanged -= value;
+        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; }
+        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; }
     }
     public event Action? CompactLyricsToggled;
     public event Action TodoItemsChanged
@@ -79,6 +99,8 @@ internal sealed class ExpandedTabs : DockPanel
     }
     public void CheckTodoReminders(DateTimeOffset now, Func<IslandEvent, bool> publish) => _todo.CheckReminders(now, publish);
     public TodoPreview? GetTodoPreview(DateTimeOffset now) => _todo.GetPreview(now);
+    public void TickHome(DateTimeOffset now) => _dashboard.Tick(now.LocalDateTime, _preferences.Use24HourClock,
+        IsHomePage ? GetTodoPreview(now) : null);
     public bool HasMusic => _media is not null;
     public bool Playing => _media is { IsPlaying: true };
     public string TrackTitle => _title.Text;
@@ -94,8 +116,13 @@ internal sealed class ExpandedTabs : DockPanel
         }
     }
 
-    public ExpandedTabs(Action openSettings, Action? refreshQuota)
+    public ExpandedTabs(Action openSettings, Action? refreshQuota, Action? openCalendarSettings = null)
     {
+        _dashboard = new IslandHome(() => OpenHomeTile(IslandPage.Todo), () => OpenHomeTile(IslandPage.Overview),
+            () => OpenHomeTile(IslandPage.Devices));
+        _calendar = new CalendarAgenda(day => ActivityPanel.Options.Todo ? _todo.ItemsOn(day) : [],
+            _todo.AddCalendarTodo, openCalendarSettings ?? openSettings);
+        _todo.ItemsChanged += _calendar.InvalidateAgenda;
         Margin = new Thickness(14, 9, 14, 10);
         var gripMark = new Border
         {
@@ -103,9 +130,11 @@ internal sealed class ExpandedTabs : DockPanel
             VerticalAlignment = VerticalAlignment.Center
         };
         gripMark.SetResourceReference(Border.BackgroundProperty, IslandTheme.Edge);
-        var grip = new Border
+        var grip = DragGrip = new Border
         {
             Height = 14,
+            Width = 64,
+            HorizontalAlignment = HorizontalAlignment.Center,
             Background = Brushes.Transparent,
             Cursor = System.Windows.Input.Cursors.SizeAll,
             ToolTip = "拖到屏幕边缘",
@@ -114,6 +143,7 @@ internal sealed class ExpandedTabs : DockPanel
         SetDock(grip, Dock.Top);
         Children.Add(grip);
 
+        AddPage(IslandPage.Home, _dashboard);
         AddPage(IslandPage.Overview, _home);
         AddPage(IslandPage.Music, _music);
         _clipboardPage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58, GridUnitType.Star) });
@@ -131,6 +161,7 @@ internal sealed class ExpandedTabs : DockPanel
         AddPage(IslandPage.Devices, _devices);
         AddPage(IslandPage.Shelf, _shelfPage);
         AddPage(IslandPage.Todo, _todo);
+        AddPage(IslandPage.Calendar, _calendar);
         AddPage(IslandPage.Messages, Activity.Messages);
         ActivityPanel.SettingsChanged += () => ApplyPreferences(_preferences);
         ClipboardSettings.Changed += () =>
@@ -352,23 +383,31 @@ internal sealed class ExpandedTabs : DockPanel
     }
 
     public bool HasShelf => _enabled.Contains(IslandPage.Shelf);
+    public bool CanShowMessages => _enabled.Contains(IslandPage.Messages);
+    public bool CanShowAgent => _enabled.Contains(IslandPage.Agent);
+    public bool IsAgentPage => _selectedPage == IslandPage.Agent;
+    public void OpenAgentPage() => SelectPage(IslandPage.Agent);
+
+    public void OpenAllMessages()
+    {
+        Activity.OpenAllMessages();
+        SelectPage(IslandPage.Messages);
+    }
 
     public void SelectOpeningPage()
     {
-        if (Activity.Latest is not null && _enabled.Contains(IslandPage.Messages))
-        {
-            Activity.OpenLatestChannel();
-            SelectPage(IslandPage.Messages);
-            return;
-        }
-        if (Activity.Running.Length > 0 && _enabled.Contains(IslandPage.Agent))
-        {
-            SelectPage(IslandPage.Agent);
-            return;
-        }
-        if (_preferences.ExpandPage is { } page && _enabled.Contains(page) && page != _selectedPage)
-            SelectPage(page);
+        OpenPage(_preferences.ExpandPage ?? IslandPage.Home);
     }
+
+    public bool OpenPage(IslandPage page)
+    {
+        if (!_enabled.Contains(page)) return false;
+        SelectPage(page);
+        return true;
+    }
+
+    public void PollCalendar(DateTime now, Func<IslandEvent, bool> publish) => _calendar.Poll(now, publish);
+    public void JoinCurrentMeeting() => _calendar.JoinCurrent();
 
     public void HandleWheel(IslandWheelAction action, int direction)
     {
@@ -418,6 +457,11 @@ internal sealed class ExpandedTabs : DockPanel
             ActivityPanel.SettingsChanged += UpdateUnread;
             UpdateUnread();
         }
+        else if (key == IslandPage.Home)
+        {
+            button = MakeFlatButton("主页");
+            button.Padding = new Thickness(11, 4, 11, 4);
+        }
         else button = IconButton(title, icon);
         System.Windows.Automation.AutomationProperties.SetName(button, title + "标签页");
         button.Click += (_, _) => { if (key == IslandPage.Clipboard) OpenClipboard(); else SelectPage(key); };
@@ -428,7 +472,10 @@ internal sealed class ExpandedTabs : DockPanel
     {
         bool wasWebPage = IsWebPage;
         bool wasTodoPage = IsTodoPage;
+        double previousWidth = PreferredWidth;
         if (key != IslandPage.Todo) _todo.CancelEditing();
+        if (key != IslandPage.Home) _dashboard.Countdown.Cancel();
+        if (key != IslandPage.Calendar) _calendar.CancelEdit();
         _selectedPage = key;
         _shelfColumn.Child = null;
         _shelfPage.Child = null;
@@ -439,7 +486,8 @@ internal sealed class ExpandedTabs : DockPanel
         _clipboardPage.ColumnDefinitions[1].Width = HasShelf ? new GridLength(42, GridUnitType.Star) : new GridLength(0);
         var selected = _pages[key];
         _page.Child = selected.Page;
-        if (wasWebPage != IsWebPage || wasTodoPage != IsTodoPage) ExpandedLayoutChanged?.Invoke();
+        if (wasWebPage != IsWebPage || wasTodoPage != IsTodoPage || previousWidth != PreferredWidth)
+            ExpandedLayoutChanged?.Invoke();
         foreach (Button button in _navigation.Children)
         {
             button.SetResourceReference(Button.ForegroundProperty, ReferenceEquals(button, selected.Button) ? IslandTheme.Accent : Muted);
@@ -453,7 +501,16 @@ internal sealed class ExpandedTabs : DockPanel
         UpdateTimer();
     }
 
-    public void SetSystemMetrics(SystemMetrics? metrics) => _home.Update(metrics);
+    private void OpenHomeTile(IslandPage page)
+    {
+        if (_enabled.Contains(page)) SelectPage(page);
+    }
+
+    public void SetSystemMetrics(SystemMetrics? metrics)
+    {
+        _home.Update(metrics);
+        _dashboard.Update(metrics);
+    }
 
     public static string MetricsText(SystemMetrics metrics) =>
         $"CPU {Percent(metrics.Cpu)} · 内存 {Percent(metrics.Memory)} · ↓{Rate(metrics.Download)} ↑{Rate(metrics.Upload)}";
@@ -663,6 +720,8 @@ internal sealed class ExpandedTabs : DockPanel
     private void RefreshVisiblePage()
     {
         var currentTime = DateTime.Now;
+        _dashboard.Tick(currentTime, _preferences.Use24HourClock,
+            IsHomePage ? GetTodoPreview(DateTimeOffset.Now) : null);
         var clockFormat = _preferences.Use24HourClock ? "HH:mm" : "h:mm tt";
         if (_selectedPage is IslandPage.Todo or IslandPage.Music)
             clockFormat = _preferences.Use24HourClock ? "M月d日 ddd  HH:mm:ss" : "M月d日 ddd  h:mm:ss tt";

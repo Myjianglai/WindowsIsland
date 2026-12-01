@@ -38,6 +38,10 @@ public partial class App : Application
     private readonly DispatcherTimer _savePreferences = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly MusicProvider _musicProvider = new();
     private const int ClipboardHotkey = 0x517;
+    private const int HotkeyMessage = 0x0312;
+    private const int MeetingHotkey = 0x522;
+    private const int ApprovalHotkey = ClipboardHotkey + 1;
+    private static readonly (uint Key, string Decision)[] ApprovalKeys = [('Y', "allow"), ('N', "deny"), ('T', "terminal")];
     private IntPtr _hotkeyWindow;
     private ClipboardOptions? _boundShortcut;
     private ChatWindowAlerts? _chatAlerts;
@@ -85,7 +89,8 @@ public partial class App : Application
             return;
         }
         var window = new IslandWindow(OpenSettings, _quotas.Refresh,
-            () => { OpenSettings(); _settings?.ShowMessageSettings?.Invoke(); });
+            () => { OpenSettings(); _settings?.ShowMessageSettings?.Invoke(); },
+            () => { OpenSettings(); _settings?.ShowCalendarSettings?.Invoke(); });
         window.DockChanged += preferences =>
         {
             _settings?.SyncDock(preferences);
@@ -94,28 +99,52 @@ public partial class App : Application
         var presenter = new IslandPresenter(window);
         MainWindow = window;
 
-        var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("设置", null, (_, _) => OpenSettings());
-        menu.Items.Add("刷新 AI 额度", null, (_, _) => _quotas.Refresh());
-        menu.Items.Add("演示通知", null, (_, _) =>
-        {
-            _events.TryPublish(new IslandEvent("demo", IslandEventType.Notification,
-                "第一条通知", "横幅会自动收起", timeout: TimeSpan.FromSeconds(3)));
-            _events.TryPublish(new IslandEvent("demo", IslandEventType.Notification,
-                "第二条通知", "上一条收起后显示", timeout: TimeSpan.FromSeconds(3)));
-        });
-        menu.Items.Add("重置位置", null, (_, _) => window.ResetPosition());
-        menu.Items.Add("退出", null, (_, _) => Shutdown());
         if (Environment.ProcessPath is { } path)
             _appIcon = Icon.ExtractAssociatedIcon(path);
         _tray = new Forms.NotifyIcon
         {
-            ContextMenuStrip = menu,
             Icon = _appIcon ?? SystemIcons.Application,
             Text = "Windows 灵动岛",
             Visible = true
         };
         _tray.DoubleClick += (_, _) => OpenSettings();
+        TrayPanel? trayPanel = null;
+        _tray.MouseUp += (_, e) =>
+        {
+            if (e.Button != Forms.MouseButtons.Right) return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (trayPanel is not null) { trayPanel.Close(); return; }
+                bool startup;
+                try { startup = _store.IsStartupEnabled(); }
+                catch (Exception) { startup = false; }
+                trayPanel = new TrayPanel(window.IsVisible, _preferences.HideForFullscreen, ClipboardSettings.Enabled, startup,
+                    OpenSettings, () => { if (window.IsVisible) window.Hide(); else window.Show(); },
+                    presenter.OpenPage, () => { if (!window.IsVisible) window.Show(); presenter.OpenClipboard(); },
+                    value => ChangePreferences(_preferences with { HideForFullscreen = value }),
+                    async value =>
+                    {
+                        try
+                        {
+                            var sources = _store.LoadSources();
+                            sources[ClipboardProvider.SourceId] = value;
+                            _store.SaveSources(sources);
+                            await ApplySourcesAsync(sources);
+                            ClipboardSettings.SyncEnabled(value);
+                        }
+                        catch (Exception ex) { System.Windows.MessageBox.Show(ex.Message, "剪贴板"); }
+                    },
+                    value =>
+                    {
+                        try { _store.SetStartupEnabled(value); }
+                        catch (Exception ex) { System.Windows.MessageBox.Show(ex.Message, "开机自启"); }
+                    },
+                    window.ResetPosition, () => { _restartRequested = true; Shutdown(); }, Shutdown,
+                    IslandTheme.ResolveSkin(_preferences.Skin) != IslandSkin.Dark);
+                trayPanel.Closed += (_, _) => trayPanel = null;
+                trayPanel.Show();
+            });
+        };
         window.Show();
         _ = Task.Run(async () =>
         {
@@ -129,15 +158,45 @@ public partial class App : Application
             () => MusicProvider.Status("无法连接 Windows 播放会话"), _shutdown.Token);
         var hwnd = new WindowInteropHelper(window).Handle;
         var messageSources = new MessageSources();
-        _chatAlerts = new ChatWindowAlerts(HwndSource.FromHwnd(hwnd), _events, messageSources);
+        _chatAlerts = new ChatWindowAlerts(HwndSource.FromHwnd(hwnd), _events, messageSources, window.SyncChatRead);
         _hotkeyWindow = hwnd;
         ClipboardSettings.BindShortcut = BindClipboardShortcut;
         BindClipboardShortcut(ClipboardSettings.Options);
+        bool meetingBound = false;
+        void SyncMeetingShortcut()
+        {
+            if (meetingBound == CalendarStore.Options.JoinShortcut) return;
+            if (CalendarStore.Options.JoinShortcut) meetingBound = RegisterHotKey(hwnd, MeetingHotkey, 0x4005, 'J');
+            else { UnregisterHotKey(hwnd, MeetingHotkey); meetingBound = false; }
+        }
+        CalendarStore.Changed += SyncMeetingShortcut;
+        SyncMeetingShortcut();
+        presenter.ApprovalVisibilityChanged += visible =>
+        {
+            for (int i = 0; i < ApprovalKeys.Length; i++)
+            {
+                if (visible) RegisterHotKey(hwnd, ApprovalHotkey + i, 0x4003, ApprovalKeys[i].Key);
+                else UnregisterHotKey(hwnd, ApprovalHotkey + i);
+            }
+        };
         HwndSource.FromHwnd(hwnd).AddHook((IntPtr target, int message, IntPtr wparam, IntPtr lparam, ref bool handled) =>
         {
-            if (message == 0x0312 && wparam.ToInt32() == ClipboardHotkey && ClipboardSettings.Enabled)
+            if (message != HotkeyMessage) return IntPtr.Zero;
+            long hotkey = wparam.ToInt64();
+            if (hotkey == MeetingHotkey && meetingBound)
+            {
+                window.JoinCurrentMeeting();
+                handled = true;
+                return IntPtr.Zero;
+            }
+            if (hotkey == ClipboardHotkey && ClipboardSettings.Enabled)
             {
                 Dispatcher.BeginInvoke(new Action(presenter.OpenClipboard));
+                handled = true;
+            }
+            else if (hotkey >= ApprovalHotkey && hotkey < ApprovalHotkey + ApprovalKeys.Length && window.IsApprovalVisible)
+            {
+                window.DecideApproval(ApprovalKeys[(int)(hotkey - ApprovalHotkey)].Decision);
                 handled = true;
             }
             return IntPtr.Zero;
@@ -168,6 +227,8 @@ public partial class App : Application
         }
     }
 
+    private bool _restartRequested;
+
     protected override void OnExit(ExitEventArgs e)
     {
         _chatAlerts?.Dispose();
@@ -185,6 +246,8 @@ public partial class App : Application
         _shutdown.Dispose();
         _instance?.Dispose();
         base.OnExit(e);
+        if (_restartRequested && Environment.ProcessPath is { } path)
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = false });
     }
 
     private void OpenSettings()
@@ -220,6 +283,7 @@ public partial class App : Application
     private void ChangePreferences(IslandPreferences preferences)
     {
         ApplyPreferences(preferences);
+        _settings?.SyncTheme(preferences);
         _savePreferences.Stop();
         _savePreferences.Start();
     }

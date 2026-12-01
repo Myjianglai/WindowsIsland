@@ -21,7 +21,6 @@ namespace Island.App.UI;
 
 internal sealed class IslandWindow : Window
 {
-    private static readonly TimeSpan TransitionDuration = TimeSpan.FromMilliseconds(175);
     private const int ExtendedStyle = -20;
     private const int NoActivateStyle = 0x08000000;
     private const uint MoveOnlyWithoutActivation = 0x0015;
@@ -29,7 +28,6 @@ internal sealed class IslandWindow : Window
     private const double StripThickness = 5;
     private const double BaseWidth = 454;
     private const double BaseHeight = 424;
-    private const double PanelWidth = 650;
     private const double PanelHeight = 290;
     private readonly Border _surface;
     private readonly Grid _host;
@@ -43,7 +41,9 @@ internal sealed class IslandWindow : Window
     private System.Drawing.Point _dragStart;
     private System.Drawing.Point _windowStart;
     private bool _dragged;
+    private bool _dragAllowed;
     private int _revision;
+    private bool _selectingOpeningPage;
     private DockEdge _edge;
     private IslandPreferences _preferences = new();
     private int _shift;
@@ -81,13 +81,33 @@ internal sealed class IslandWindow : Window
     public bool IsDragging => _surface.IsMouseCaptured || _tabs.IsEditing;
     public bool IsEditingTodo => _tabs.IsEditingTodo;
     public void OpenClipboard() => _tabs.OpenClipboard();
+    public bool OpenPage(IslandPage page) => _tabs.OpenPage(page);
+    public void JoinCurrentMeeting() => _tabs.JoinCurrentMeeting();
     private (string Title, string Source, string State, int Count)? _activeAgent;
     private IslandEvent? _compactMessage;
-
-    public void RecordMessage(IslandEvent message)
+    private readonly System.Windows.Controls.Primitives.Popup _messageBanner = new() { AllowsTransparency = true };
+    private IslandEvent? _messageDemo;
+    public bool HasMessagePreview => _messageDemo is not null || _tabs.CanShowMessages && _tabs.Activity.Latest is not null;
+    public bool IsMessageBannerHovered => _messageBanner.Child?.IsMouseOver == true;
+    public event Action<IslandEvent>? MessageDemoRequested;
+    public void RequestMessageDemo(IslandEvent sample) => MessageDemoRequested?.Invoke(sample);
+    public void SetMessageDemo(IslandEvent? sample) => _messageDemo = sample;
+    public bool HasAgentApproval => _tabs.CanShowAgent && _tabs.Activity.HasApproval;
+    public int RunningAgentCount => _tabs.Activity.Running.Length;
+    public bool IsApprovalVisible => IsVisible && !IsAvoided && _state == IslandState.Expanded &&
+        _tabs.IsAgentPage && HasAgentApproval;
+    public void OpenAgentPage() => _tabs.OpenAgentPage();
+    public void DecideApproval(string decision)
     {
-        _tabs.Activity.Record(message);
+        if (IsApprovalVisible) _tabs.Activity.DecideLatest(decision);
     }
+    public event Action? MessagePreviewChanged;
+    public event Action? AllMessagesRequested;
+
+    public void OpenAllMessages() => _tabs.OpenAllMessages();
+
+    public bool RecordMessage(IslandEvent message) => _tabs.Activity.Record(message);
+    public void SyncChatRead(string source, long boundary) => _tabs.Activity.SyncChatRead(source, boundary);
 
     public void CheckAgentActivity(Func<IslandEvent, bool> publish, bool restoring = false)
     {
@@ -105,12 +125,14 @@ internal sealed class IslandWindow : Window
     {
         _tabs.ExpireShelf();
         var now = DateTimeOffset.Now;
+        _tabs.TickHome(now);
+        _tabs.PollCalendar(now.LocalDateTime, publish);
         if (ActivityPanel.Options.Todo) _tabs.CheckTodoReminders(now, publish);
         UpdateTodoPreview(now);
     }
     public bool IsAvoided => _avoided || _fullscreen;
 
-    public IslandWindow(Action openSettings, Action? refreshQuota = null, Action? openMessageSettings = null)
+    public IslandWindow(Action openSettings, Action? refreshQuota = null, Action? openMessageSettings = null, Action? openCalendarSettings = null)
     {
         Title = "Windows 灵动岛";
         Width = BaseWidth;
@@ -128,10 +150,16 @@ internal sealed class IslandWindow : Window
         {
             Source = new Uri("/Island;component/UI/IslandChrome.xaml", UriKind.Relative)
         });
-        IslandTheme.Apply(Resources, _preferences.Skin);
+        IslandTheme.Apply(Resources, _preferences);
 
-        _tabs = new ExpandedTabs(openSettings, refreshQuota);
+        _tabs = new ExpandedTabs(openSettings, refreshQuota, openCalendarSettings);
         _tabs.Activity.OpenMessageSettings = openMessageSettings ?? openSettings;
+        _tabs.Activity.MessageDetailsChanged += () =>
+        {
+            _compactMessage = _tabs.Activity.CompactMessage;
+            if (_state == IslandState.MessagePreview) Display(_state, null);
+            else RefreshCompact();
+        };
         _tabs.Activity.UnreadChanged += () =>
         {
             _compactMessage = _tabs.Activity.CompactMessage;
@@ -163,10 +191,14 @@ internal sealed class IslandWindow : Window
             _webKeyboard = false;
             SetTodoKeyboardFocus(false);
         };
-        _tabs.ExpandedLayoutChanged += () => Dispatcher.BeginInvoke(new Action(() =>
+        _tabs.ExpandedLayoutChanged += () =>
         {
-            if (_state == IslandState.Expanded) Display(IslandState.Expanded, null);
-        }));
+            if (_selectingOpeningPage) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_state == IslandState.Expanded) Display(IslandState.Expanded, null);
+            }));
+        };
         _todoPreview = _tabs.GetTodoPreview(DateTimeOffset.Now);
         _tabs.TodoItemsChanged += () => UpdateTodoPreview(DateTimeOffset.Now);
         _tabs.ShelfChanged += () =>
@@ -189,13 +221,14 @@ internal sealed class IslandWindow : Window
         _surface.PreviewDragOver += (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            e.Effects = _tabs.HasShelf && !_avoided && _state != IslandState.Banner
+            e.Effects = _tabs.HasShelf && !_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview)
                 ? e.AllowedEffects & DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
         _surface.PreviewDrop += (_, e) =>
         {
-            if (_tabs.HasShelf && !_avoided && _state != IslandState.Banner && e.Data.GetData(DataFormats.FileDrop) is string[] paths)
+            if (_tabs.HasShelf && !_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview) &&
+                e.Data.GetData(DataFormats.FileDrop) is string[] paths)
             {
                 _tabs.AcceptFiles(paths);
                 IslandClicked?.Invoke();
@@ -223,9 +256,12 @@ internal sealed class IslandWindow : Window
             e.Handled = true;
         };
         SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
+        SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
         Closed += (_, _) =>
         {
+            _messageBanner.IsOpen = false;
             SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
+            SystemEvents.UserPreferenceChanged -= OnSystemThemeChanged;
             _tabs.Xiaohongshu.Dispose();
         };
     }
@@ -261,11 +297,23 @@ internal sealed class IslandWindow : Window
         DockChanged?.Invoke(_preferences with { Edge = DockEdge.Top, Position = 50, Monitor = null });
     }
 
+    private void OnSystemThemeChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle)
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_preferences.Skin == IslandSkin.System) IslandTheme.Apply(Resources, _preferences);
+            });
+    }
+
     public void ApplyPreferences(IslandPreferences preferences)
     {
-        if (_preferences.Skin != preferences.Skin)
+        if (_preferences.Skin != preferences.Skin || _preferences.Material != preferences.Material ||
+            _preferences.IslandBackground != preferences.IslandBackground ||
+            _preferences.IslandText != preferences.IslandText || _preferences.IslandAccent != preferences.IslandAccent ||
+            _preferences.IslandOpacity != preferences.IslandOpacity)
         {
-            IslandTheme.Apply(Resources, preferences.Skin);
+            IslandTheme.Apply(Resources, preferences);
         }
         _preferences = preferences.Normalize();
         _todoPreview = _preferences.CompactTodo ? _tabs.GetTodoPreview(DateTimeOffset.Now) : null;
@@ -378,6 +426,13 @@ internal sealed class IslandWindow : Window
             : null;
     }
 
+    private Border MessageCardHost(bool single) => new()
+    {
+        Padding = new Thickness(12, 6, 12, 8),
+        Child = _tabs.Activity.NewMessagesView(() => AllMessagesRequested?.Invoke(),
+            () => MessagePreviewChanged?.Invoke(), single, _messageDemo)
+    };
+
     private void RefreshCompact()
     {
         if (_state != IslandState.Compact) return;
@@ -387,27 +442,41 @@ internal sealed class IslandWindow : Window
 
     private bool _awaitingCollapse;
     private bool _compactRefreshPending;
+    private Action? _displayCompletion;
 
     public void Display(IslandState state, IslandEvent? message, Action? completed = null)
     {
         var previousState = _state;
         _state = state;
-        _awaitingCollapse = completed is not null;
+        _displayCompletion = completed ?? _displayCompletion;
         _banner = message;
-        var visualState = _avoided ? IslandState.Compact : state;
+        bool showMessageBanner = !_avoided && !_fullscreen && state == IslandState.MessagePreview &&
+            ActivityPanel.Options.Reminder == MessageReminder.Banner;
+        var visualState = _avoided || showMessageBanner ? IslandState.Compact : state;
+        bool closing = visualState == IslandState.Compact && previousState == IslandState.Expanded;
+        bool opening = visualState == IslandState.Expanded && previousState != IslandState.Expanded;
+        _awaitingCollapse = visualState == IslandState.Compact && (closing || _displayCompletion is not null);
+        var motion = opening || closing
+            ? IslandMotionTiming.For(_preferences.Motion, opening, SystemParameters.ClientAreaAnimation)
+            : new IslandMotionTiming(150, 150, 120, 0, 0, 0);
+        if (!showMessageBanner) _messageBanner.IsOpen = false;
         if (visualState != IslandState.Expanded || previousState != IslandState.Expanded || !_tabs.IsWebPage)
             _tabs.Xiaohongshu.SetPanelReady(false);
         if (visualState == IslandState.Expanded && previousState == IslandState.Compact)
-            _tabs.SelectOpeningPage();
+        {
+            _selectingOpeningPage = true;
+            try { _tabs.SelectOpeningPage(); }
+            finally { _selectingOpeningPage = false; }
+        }
         bool returnToTaskbar = visualState == IslandState.Compact && (previousState != IslandState.Compact || completed is not null);
         double panelWidth = ExpandedWidth();
         double panelHeight = visualState == IslandState.Expanded
-            ? _tabs.IsWebPage ? ExpandedWebHeight() : _tabs.IsTodoPage ? PanelHeight + 65 : PanelHeight
+            ? _tabs.IsWebPage ? ExpandedWebHeight() : _tabs.IsCalendarPage ? 424 : _tabs.IsHomePage || _tabs.IsMessagesPage ? 390 : _tabs.IsTodoPage ? PanelHeight + 65 : PanelHeight
             : PanelHeight;
         if (visualState == IslandState.Expanded)
         {
             Height = Math.Max(BaseHeight, panelHeight + 24) * _preferences.Scale / 100d;
-            Width = Math.Max(Width, (panelWidth + 24) * _preferences.Scale / 100d);
+            Width = (ExpandedWidth(980) + 24) * _preferences.Scale / 100d;
         }
         PlaceDock(visualState == IslandState.Compact && !returnToTaskbar);
         if (visualState != IslandState.Compact || _inTaskbar || _preferences.AlwaysOnTop)
@@ -444,22 +513,33 @@ internal sealed class IslandWindow : Window
         {
             IslandState.Expanded => (panelWidth, panelHeight),
             IslandState.Banner => (390d, 144d),
+            IslandState.MessagePreview => (Math.Min(ActivityPanel.Options.Reminder == MessageReminder.Banner ? 395 : 495, panelWidth),
+                ActivityPanel.Options.Reminder == MessageReminder.Panel && _tabs.Activity.PreviewMessageCount > 1 ? 210d : 138d),
             _ when vertical => (thickness, Math.Min(length, Height / (_preferences.Scale / 100d))),
             _ => (length, thickness)
         };
-        _surface.SetResourceReference(Border.BackgroundProperty, visualState == IslandState.Compact && compact is null
-            && (_preferences.Shape == IslandShape.Indicator || _maximizedStrip) ? IslandTheme.Edge : IslandTheme.Surface);
-        double radius = visualState == IslandState.Compact ? thickness / 2 : 23;
-        _surface.CornerRadius = _preferences.Shape != IslandShape.Notch ? new CornerRadius(radius) : _edge switch
+        _surface.SetResourceReference(Border.BackgroundProperty, visualState == IslandState.Expanded && _tabs.IsCalendarPage &&
+            _preferences.Material == IslandMaterial.Solid ? IslandTheme.CalendarSurface :
+            visualState == IslandState.Compact && compact is null && (_preferences.Shape == IslandShape.Indicator || _maximizedStrip)
+                ? IslandTheme.Edge : IslandTheme.Surface);
+        double radius = visualState == IslandState.Compact ? thickness / 2 : _preferences.ExpandedRadius;
+        var previousRadius = _surface.CornerRadius;
+        var targetRadius = _preferences.Shape != IslandShape.Notch ? new CornerRadius(radius) : _edge switch
         {
             DockEdge.Left => new CornerRadius(0, radius, radius, 0),
             DockEdge.Right => new CornerRadius(radius, 0, 0, radius),
             DockEdge.Bottom => new CornerRadius(radius, radius, 0, 0),
             _ => new CornerRadius(0, 0, radius, radius)
         };
+        _surface.CornerRadius = targetRadius;
+        _surface.BeginAnimation(Border.CornerRadiusProperty, motion.Radius > 0 && previousRadius != targetRadius
+            ? new IslandCornerAnimation { From = previousRadius, Duration = TimeSpan.FromMilliseconds(motion.Radius), FillBehavior = FillBehavior.Stop }
+            : null);
         int revision = ++_revision;
+        bool compactApplied = false;
         void ApplyCompactContent()
         {
+            compactApplied = true;
             if (compact is not null && vertical)
                 compact.LayoutTransform = new RotateTransform(_edge == DockEdge.Left ? -90 : 90);
             _surface.Child = compact is null
@@ -468,6 +548,15 @@ internal sealed class IslandWindow : Window
         }
         bool updateCompactNow = visualState == IslandState.Compact && previousState == IslandState.Compact && !returnToTaskbar;
         if (updateCompactNow) ApplyCompactContent();
+        if (closing && motion.Fade > 0 && _surface.Child is FrameworkElement outgoing)
+        {
+            FadeContent(outgoing, false, motion.Fade, 0, () =>
+            {
+                if (_revision != revision) return;
+                ApplyCompactContent();
+                if (_surface.Child is FrameworkElement incoming) FadeContent(incoming, true, motion.Fade, 30);
+            });
+        }
         if (visualState != IslandState.Compact)
         {
             _compactLyrics = null;
@@ -475,19 +564,55 @@ internal sealed class IslandWindow : Window
             _compactClock = null;
             _compactCover = null;
             _rhythm = [];
-            _surface.Child = visualState == IslandState.Expanded
-                ? _tabs
-                : BannerContent(message!);
+            _surface.Child = visualState switch
+            {
+                IslandState.Expanded => _tabs,
+                IslandState.MessagePreview => MessageCardHost(false),
+                _ => BannerContent(message!)
+            };
+            if (visualState == IslandState.Expanded)
+            {
+                var margin = _tabs.Margin;
+                var border = _surface.BorderThickness;
+                _tabs.Width = Math.Max(0, panelWidth - border.Left - border.Right - margin.Left - margin.Right);
+                _tabs.Height = Math.Max(0, panelHeight - border.Top - border.Bottom - margin.Top - margin.Bottom);
+                _tabs.HorizontalAlignment = HorizontalAlignment.Center;
+                _tabs.VerticalAlignment = VerticalAlignment.Center;
+                if (opening && motion.Fade > 0) FadeContent(_tabs, true, motion.Fade, motion.Reveal);
+                else { _tabs.BeginAnimation(OpacityProperty, null); _tabs.Opacity = 1; }
+            }
+        }
+        if (showMessageBanner)
+        {
+            var card = MessageCardHost(true);
+            card.Width = Math.Min(panelWidth, 395);
+            card.CornerRadius = new CornerRadius(12);
+            card.SetResourceReference(Border.BackgroundProperty, IslandTheme.Surface);
+            card.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+            card.BorderThickness = new Thickness(1);
+            card.Resources.MergedDictionaries.Add(Resources);
+            _messageBanner.PlacementTarget = _surface;
+            _messageBanner.Placement = _edge switch
+            {
+                DockEdge.Bottom => System.Windows.Controls.Primitives.PlacementMode.Top,
+                DockEdge.Left => System.Windows.Controls.Primitives.PlacementMode.Right,
+                DockEdge.Right => System.Windows.Controls.Primitives.PlacementMode.Left,
+                _ => System.Windows.Controls.Primitives.PlacementMode.Bottom
+            };
+            _messageBanner.Child = card;
+            _messageBanner.IsOpen = true;
         }
 
-        Animate(FrameworkElement.WidthProperty, width);
-        Animate(FrameworkElement.HeightProperty, height, () =>
+        void Finish()
         {
-            if (_revision == revision && visualState == IslandState.Expanded && _tabs.IsWebPage)
+            if (_revision != revision) return;
+            var notify = _displayCompletion;
+            _displayCompletion = null;
+            if (visualState == IslandState.Expanded && _tabs.IsWebPage)
                 _tabs.Xiaohongshu.SetPanelReady(true);
-            if (_revision == revision && visualState == IslandState.Compact)
+            if (visualState == IslandState.Compact)
             {
-                if (!updateCompactNow) ApplyCompactContent();
+                if (!compactApplied) ApplyCompactContent();
                 _awaitingCollapse = false;
                 Topmost = _preferences.AlwaysOnTop || _inTaskbar;
                 bool refresh = _compactRefreshPending;
@@ -495,8 +620,12 @@ internal sealed class IslandWindow : Window
                 if (refresh || returnToTaskbar && !IsAvoided && _taskbarThickness > 0)
                     Display(IslandState.Compact, null);
             }
-            completed?.Invoke();
-        });
+            notify?.Invoke();
+        }
+        Animate(FrameworkElement.WidthProperty, width, motion.Width, motion.Rebound,
+            motion.Width >= motion.Height && motion.Width > 0 ? Finish : null);
+        Animate(FrameworkElement.HeightProperty, height, motion.Height, 0, motion.Height > motion.Width ? Finish : null);
+        if (motion.Width == 0 && motion.Height == 0) Finish();
     }
 
     private StackPanel? CompactContent()
@@ -511,9 +640,10 @@ internal sealed class IslandWindow : Window
             return null;
         }
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (_tabs.Activity.CompactMessage is { } message)
+        if (ActivityPanel.Options.Reminder == MessageReminder.Compact && (_messageDemo ?? _tabs.Activity.CompactMessage) is { } message)
         {
-            AddCompactSummary(content, message.Source, "你收到了一条消息", 0, "AccountGreen");
+            AddCompactSummary(content, message.IconKey ?? message.Source, string.IsNullOrWhiteSpace(message.Subtitle)
+                ? message.Title : $"{message.Title} · {message.Subtitle}", 0, "AccountGreen");
             return content;
         }
         if (_activeAgent is { } agent)
@@ -676,15 +806,11 @@ internal sealed class IslandWindow : Window
     {
         var dot = ExpandedTabs.Label("●", 11, accent);
         if (waiting) dot.Foreground = SettingsRows.Brush("#F2A742");
-        var glyph = ExpandedTabs.Label(source switch { "Codex" => "CX", "Claude" => "CC", "微信" => "微",
-            "QQ" => "QQ", "邮箱" => "✉", _ => "◈" }, 10);
-        glyph.ToolTip = source;
         var text = ExpandedTabs.Label(title, 13);
         text.MaxWidth = 205;
         text.TextTrimming = TextTrimming.CharacterEllipsis;
         text.FontWeight = FontWeights.SemiBold;
-        FrameworkElement sourceIcon = source is "Codex" or "Claude" or "微信" or "QQ" or "邮箱" or "企业微信"
-            ? ActivityPanel.SourceIcon(source) : glyph;
+        var sourceIcon = ActivityPanel.SourceIcon(source);
         foreach (var label in new FrameworkElement[] { dot, sourceIcon, text })
         {
             label.VerticalAlignment = VerticalAlignment.Center;
@@ -907,20 +1033,37 @@ internal sealed class IslandWindow : Window
             _preferences.IndicatorWhenMaximized && overlaps && IsZoomed(foreground));
     }
 
-    private void Animate(DependencyProperty property, double target, Action? completed = null)
+    private void Animate(DependencyProperty property, double target, int duration, double rebound, Action? completed = null)
     {
         double current = (double)_surface.GetValue(property);
         _surface.SetValue(property, target);
-        var animation = new DoubleAnimation(current, target, TransitionDuration)
-        {
-            FillBehavior = FillBehavior.Stop,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
-        };
-        if (completed is not null)
+        var animation = duration == 0 ? null : IslandMotionTiming.Dimension(current, target, duration, rebound);
+        if (animation is not null && completed is not null)
         {
             animation.Completed += (_, _) => completed();
         }
         _surface.BeginAnimation(property, animation);
+    }
+
+    private static void FadeContent(FrameworkElement content, bool reveal, int duration, int delay, Action? completed = null)
+    {
+        double current = reveal ? 0 : content.Opacity;
+        content.BeginAnimation(OpacityProperty, null);
+        content.Opacity = reveal ? 1 : 0;
+        var fade = new DoubleAnimation(current, content.Opacity, TimeSpan.FromMilliseconds(duration))
+        {
+            FillBehavior = FillBehavior.Stop, EasingFunction = IslandMotionTiming.Ease()
+        };
+        if (delay > 0)
+        {
+            var sequence = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+            sequence.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay))));
+            sequence.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay + duration)), IslandMotionTiming.Ease()));
+            content.BeginAnimation(OpacityProperty, sequence);
+            return;
+        }
+        if (completed is not null) fade.Completed += (_, _) => completed();
+        content.BeginAnimation(OpacityProperty, fade);
     }
 
     private static FrameworkElement BannerContent(IslandEvent message)
@@ -969,15 +1112,20 @@ internal sealed class IslandWindow : Window
 
     private void BeginDrag(object sender, MouseButtonEventArgs e)
     {
-        for (var target = e.OriginalSource as Visual; target is not null; target = VisualTreeHelper.GetParent(target) as Visual)
+        bool onGrip = false;
+        for (var target = e.OriginalSource as DependencyObject; target is not null;
+             target = target is Visual ? VisualTreeHelper.GetParent(target) : LogicalTreeHelper.GetParent(target))
         {
+            if (ReferenceEquals(target, _tabs.DragGrip)) onGrip = true;
             if (target is System.Windows.Controls.Primitives.ButtonBase or TextBox or ComboBox or ScrollViewer or Slider or XiaohongshuPage)
             {
                 return;
             }
         }
+        if (!onGrip && _state != IslandState.Compact) return;
         if (GetWindowRect(_handle, out var rect) && _surface.CaptureMouse())
         {
+            _dragAllowed = onGrip;
             _dragStart = Forms.Cursor.Position;
             _windowStart = new System.Drawing.Point(rect.Left, rect.Top);
             _dragged = false;
@@ -987,7 +1135,7 @@ internal sealed class IslandWindow : Window
 
     private void MoveDrag(object sender, MouseEventArgs e)
     {
-        if (!_surface.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed)
+        if (!_dragAllowed || !_surface.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed)
         {
             return;
         }
@@ -1037,13 +1185,19 @@ internal sealed class IslandWindow : Window
     private Forms.Screen? DockScreen() => Forms.Screen.AllScreens.FirstOrDefault(candidate => candidate.DeviceName == _preferences.Monitor)
         ?? Forms.Screen.PrimaryScreen;
 
-    private double ExpandedWidth()
+    private double ExpandedWidth(double? preferred = null)
     {
-        if (DockScreen() is not { } screen) return PanelWidth;
+        double target = preferred ?? _tabs.PreferredWidth;
+        if (DockScreen() is not { } screen) return target;
         var work = screen.WorkingArea;
         double dpi = GetTargetDpi(new System.Drawing.Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
-        return Math.Clamp(work.Width * 9600d / (dpi * _preferences.Scale) - 28, 300, PanelWidth);
+        double available = work.Width * 9600d / (dpi * _preferences.Scale);
+        if (preferred is null && _tabs.IsHomePage) return Math.Max(1, Math.Min(target, available - 28));
+        return FitExpandedWidth(target, available);
     }
+
+    private static double FitExpandedWidth(double preferred, double available) =>
+        Math.Max(1, Math.Min(preferred + Math.Clamp((available - 1280) * .055, -60, 65), available - 28));
 
     private double ExpandedWebHeight()
     {
@@ -1116,7 +1270,8 @@ internal sealed class IslandWindow : Window
         {
             if (IsVisible)
             {
-                PlaceDock(_state == IslandState.Compact && !_awaitingCollapse);
+                if (_state == IslandState.Expanded) Display(_state, null);
+                else PlaceDock(_state == IslandState.Compact && !_awaitingCollapse);
             }
         });
     }
