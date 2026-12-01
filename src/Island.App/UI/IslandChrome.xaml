@@ -10,54 +10,84 @@
       </Setter.Value>
     </Setter>
   </Style>
-  <Style TargetType="ScrollBar">
+  <ControlTemplate x:Key="IslandScrollThumb" TargetType="Thumb">
+    <Grid Background="Transparent">
+      <Border x:Name="Face" Width="5" CornerRadius="2.5" HorizontalAlignment="Center"
+              Background="{TemplateBinding Background}" />
+    </Grid>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsDragging" Value="True">
+        <Setter TargetName="Face" Property="Width" Value="7" />
+        <Setter TargetName="Face" Property="Background" Value="#2493FF" />
+      </Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+  <ControlTemplate x:Key="IslandHorizontalScrollThumb" TargetType="Thumb">
+    <Grid Background="Transparent">
+      <Border x:Name="Face" Height="5" CornerRadius="2.5" VerticalAlignment="Center"
+              Background="{TemplateBinding Background}" />
+    </Grid>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsDragging" Value="True">
+        <Setter TargetName="Face" Property="Height" Value="7" />
+        <Setter TargetName="Face" Property="Background" Value="#2493FF" />
+      </Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+  <ControlTemplate x:Key="IslandScrollTemplate" TargetType="ScrollBar">
+    <Grid x:Name="Rail" Background="Transparent" Margin="0,2,0,2">
+      <Border x:Name="Guide" Width="5" CornerRadius="2.5" Background="{DynamicResource IslandTile}"
+              HorizontalAlignment="Center" Opacity="0" IsHitTestVisible="False" />
+      <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True">
+        <Track.DecreaseRepeatButton>
+          <RepeatButton x:Name="Previous" Command="ScrollBar.PageUpCommand" Style="{StaticResource IslandScrollPage}" />
+        </Track.DecreaseRepeatButton>
+        <Track.IncreaseRepeatButton>
+          <RepeatButton x:Name="Next" Command="ScrollBar.PageDownCommand" Style="{StaticResource IslandScrollPage}" />
+        </Track.IncreaseRepeatButton>
+        <Track.Thumb>
+          <Thumb x:Name="Grip" Focusable="False" MinHeight="24" Background="{TemplateBinding Background}"
+                 Template="{StaticResource IslandScrollThumb}" />
+        </Track.Thumb>
+      </Track>
+    </Grid>
+    <ControlTemplate.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter TargetName="Rail" Property="Margin" Value="2,0,2,0" />
+        <Setter TargetName="Guide" Property="Width" Value="Auto" />
+        <Setter TargetName="Guide" Property="Height" Value="5" />
+        <Setter TargetName="Guide" Property="HorizontalAlignment" Value="Stretch" />
+        <Setter TargetName="Guide" Property="VerticalAlignment" Value="Center" />
+        <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+        <Setter TargetName="Previous" Property="Command" Value="ScrollBar.PageLeftCommand" />
+        <Setter TargetName="Next" Property="Command" Value="ScrollBar.PageRightCommand" />
+        <Setter TargetName="Grip" Property="MinHeight" Value="0" />
+        <Setter TargetName="Grip" Property="MinWidth" Value="24" />
+        <Setter TargetName="Grip" Property="Template" Value="{StaticResource IslandHorizontalScrollThumb}" />
+      </Trigger>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter TargetName="Guide" Property="Opacity" Value="1" />
+        <Setter TargetName="Grip" Property="Background" Value="#2493FF" />
+      </Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+  <Style x:Key="IslandVerticalScrollBar" TargetType="ScrollBar">
     <Setter Property="Background" Value="{DynamicResource IslandEdge}" />
     <Style.Triggers>
       <Trigger Property="Orientation" Value="Vertical">
         <Setter Property="Width" Value="11" />
         <Setter Property="MinWidth" Value="0" />
-        <Setter Property="Template">
-          <Setter.Value>
-            <ControlTemplate TargetType="ScrollBar">
-              <Grid x:Name="Rail" Background="Transparent" Margin="0,2,0,2">
-                <Border x:Name="Guide" Width="5" CornerRadius="2.5" Background="{DynamicResource IslandTile}"
-                        HorizontalAlignment="Center" Opacity="0" IsHitTestVisible="False" />
-                <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True">
-                  <Track.DecreaseRepeatButton>
-                    <RepeatButton Command="ScrollBar.PageUpCommand" Style="{StaticResource IslandScrollPage}" />
-                  </Track.DecreaseRepeatButton>
-                  <Track.IncreaseRepeatButton>
-                    <RepeatButton Command="ScrollBar.PageDownCommand" Style="{StaticResource IslandScrollPage}" />
-                  </Track.IncreaseRepeatButton>
-                  <Track.Thumb>
-                    <Thumb x:Name="Grip" Focusable="False" MinHeight="24" Background="{TemplateBinding Background}">
-                      <Thumb.Template>
-                        <ControlTemplate TargetType="Thumb">
-                          <Grid Background="Transparent">
-                            <Border x:Name="ThumbFace" Width="5" CornerRadius="2.5" HorizontalAlignment="Center"
-                                    Background="{TemplateBinding Background}" />
-                          </Grid>
-                          <ControlTemplate.Triggers>
-                            <Trigger Property="IsDragging" Value="True">
-                              <Setter TargetName="ThumbFace" Property="Width" Value="7" />
-                              <Setter TargetName="ThumbFace" Property="Background" Value="#2493FF" />
-                            </Trigger>
-                          </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                      </Thumb.Template>
-                    </Thumb>
-                  </Track.Thumb>
-                </Track>
-              </Grid>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                  <Setter TargetName="Guide" Property="Opacity" Value="1" />
-                  <Setter TargetName="Grip" Property="Background" Value="#2493FF" />
-                </Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>
-          </Setter.Value>
-        </Setter>
+        <Setter Property="Template" Value="{StaticResource IslandScrollTemplate}" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style TargetType="ScrollBar" BasedOn="{StaticResource IslandVerticalScrollBar}" />
+  <Style x:Key="IslandBidirectionalScrollBar" TargetType="ScrollBar" BasedOn="{StaticResource IslandVerticalScrollBar}">
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Height" Value="11" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Template" Value="{StaticResource IslandScrollTemplate}" />
       </Trigger>
     </Style.Triggers>
   </Style>

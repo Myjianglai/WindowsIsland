@@ -394,4 +394,34 @@
       </Trigger>
     </Style.Triggers>
   </Style>
+  <Style x:Key="JiraSettingsPill" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
+    <Setter Property="Background" Value="{DynamicResource SettingsHover}" />
+    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="MinHeight" Value="28" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Pill" CornerRadius="16" Background="{TemplateBinding Background}"
+                  Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Pill" Property="Background" Value="{DynamicResource SettingsSelection}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Pill" Property="Opacity" Value="0.82" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource SettingsAccent}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Pill" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

@@ -48,6 +48,11 @@ internal static class IslandTheme
         resources[CalendarAccent] = Brush(preferences.IslandAccent ?? (skin == IslandSkin.Dark ? "#68C4E5" : colors[5]));
         resources[MessagePanel] = Brush(skin == IslandSkin.Dark ? "#17181B" : colors[4]);
         resources[MessageCard] = Brush(skin == IslandSkin.Dark ? "#26272B" : colors[3]);
+        resources["JiraActionBlue"] = Brush(skin == IslandSkin.Dark ? "#85D0F1" : "#236582");
+        resources["JiraPrimaryBlue"] = Brush(skin == IslandSkin.Dark ? "#39748B" : "#246582");
+        resources["JiraPositiveText"] = Brush(skin == IslandSkin.Dark ? "#9ADBC2" : "#25674F");
+        resources["JiraPositiveFill"] = Brush(skin == IslandSkin.Dark ? "#293733" : "#DCEFE5");
+        resources["JiraRequiredText"] = Brush(skin == IslandSkin.Dark ? "#FF8191" : "#A83249");
         if (preferences.Material != IslandMaterial.Solid)
         {
             var (light, middle, shadow, rim) = preferences.Material switch

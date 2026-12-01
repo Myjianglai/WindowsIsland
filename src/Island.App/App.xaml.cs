@@ -29,6 +29,7 @@ public partial class App : Application
     private Forms.NotifyIcon? _tray;
     private Icon? _appIcon;
     private SettingsWindow? _settings;
+    private Action? _openJiraCreate;
     private ProviderHost? _music;
     private ProviderHost? _clipboard;
     private ProviderHost? _systemMonitor;
@@ -97,6 +98,7 @@ public partial class App : Application
             ChangePreferences(preferences);
         };
         var presenter = new IslandPresenter(window);
+        _openJiraCreate = () => presenter.OpenPage(IslandPage.Jira);
         MainWindow = window;
 
         if (Environment.ProcessPath is { } path)
@@ -257,6 +259,7 @@ public partial class App : Application
             _settings = new SettingsWindow(_store, ApplySourcesAsync, _quotaAccounts, _quotas.Refresh,
                 _preferences, ChangePreferences, _quotas.MetricsFor);
             _settings.ExitRequested += Shutdown;
+            _settings.OpenJiraCreateRequested += () => _openJiraCreate?.Invoke();
             if (MainWindow is IslandWindow island)
             {
                 var settings = _settings;

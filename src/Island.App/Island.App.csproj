@@ -7,13 +7,14 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Island</AssemblyName>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <ApplicationIcon>Assets/Island.ico</ApplicationIcon>
     <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Ical.Net" Version="5.2.4" />
     <Resource Include="Assets/openai.ico;Assets/claude.ico" />
+    <Resource Include="Assets/jira.png" />
     <!-- Fuyu jellyfish artwork, rasterized from docs/assets/logo/jellyfish.svg at b6994bfd85633cca4913abd076cf26bfb513785d (AGPL-3.0). -->
     <Resource Include="Assets/home-jellyfish.png" />
     <Resource Include="Assets/AgentBrands/*.png;Assets/MessageBrands/*.png" />

@@ -1,5 +1,7 @@
+using System;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Island.App.Persistence;
 
@@ -22,6 +24,18 @@ internal static class PanelIcons
         IslandPage.Xiaohongshu => "M3,3 H15 V16 H3 Z M6,6 H12 M6,9 H12 M6,12 H10",
         _ => "M1,9 H5 L7,4 L10,14 L12,9 H17"
     });
+
+    public static FrameworkElement Jira(string brushKey = IslandTheme.Ink)
+    {
+        var image = new BitmapImage(new Uri("pack://application:,,,/Island;component/Assets/jira.png"));
+        var icon = new Rectangle
+        {
+            Width = 32, Height = 17, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center,
+            OpacityMask = new ImageBrush(image) { Stretch = Stretch.Uniform }
+        };
+        icon.SetResourceReference(Shape.FillProperty, brushKey);
+        return icon;
+    }
 
     public static Path Refresh() => Draw("M15,7 A6,6 0 0 0 4,5 L2,7 M2,3 V7 H6 M3,11 A6,6 0 0 0 14,13 L16,11 M16,15 V11 H12");
 
