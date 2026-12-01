@@ -262,6 +262,7 @@ public partial class App : Application
             _settings.OpenJiraCreateRequested += () => _openJiraCreate?.Invoke();
             if (MainWindow is IslandWindow island)
             {
+                _settings.OpenJiraTasksRequested += island.OpenJiraTasksWindow;
                 var settings = _settings;
                 settings.UpdateDevices(island.Devices);
                 island.DevicesChanged += settings.UpdateDevices;

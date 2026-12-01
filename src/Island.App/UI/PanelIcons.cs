@@ -20,6 +20,7 @@ internal static class PanelIcons
         IslandPage.Shelf => "M2,6 H16 V15 H2 Z M4,6 L6,3 H12 L14,6 M7,9 H11",
         IslandPage.Todo => "M3,4 L4.5,5.5 L7,2.5 M9,4 H16 M3,9 L4.5,10.5 L7,7.5 M9,9 H16 M3,14 L4.5,15.5 L7,12.5 M9,14 H16",
         IslandPage.Calendar => "M2,4 H16 V16 H2 Z M2,8 H16 M6,2 V6 M12,2 V6 M6,11 H7 M11,11 H12 M6,14 H7 M11,14 H12",
+        IslandPage.JiraTasks => "M4,3 H15 V16 H4 Z M7,7 H12 M7,10 H12 M7,13 H12",
         IslandPage.Messages => "M3,13 L5,10 V7 A4,4 0 0 1 13,7 V10 L15,13 Z M7,15 Q9,18 11,15",
         IslandPage.Xiaohongshu => "M3,3 H15 V16 H3 Z M6,6 H12 M6,9 H12 M6,12 H10",
         _ => "M1,9 H5 L7,4 L10,14 L12,9 H17"

@@ -82,6 +82,7 @@ internal sealed class IslandWindow : Window
     public bool IsEditingTodo => _tabs.IsEditingTodo;
     public void OpenClipboard() => _tabs.OpenClipboard();
     public bool OpenPage(IslandPage page) => _tabs.OpenPage(page);
+    public void OpenJiraTasksWindow() => _tabs.OpenJiraTasksWindow();
     public void JoinCurrentMeeting() => _tabs.JoinCurrentMeeting();
     private (string Title, string Source, string State, int Count)? _activeAgent;
     private IslandEvent? _compactMessage;
@@ -111,8 +112,8 @@ internal sealed class IslandWindow : Window
 
     public void CheckAgentActivity(Func<IslandEvent, bool> publish, bool restoring = false)
     {
-        _tabs.Activity.Poll(publish, restoring);
-        var running = _tabs.Activity.Running;
+        _tabs.Activity.Poll(publish, restoring, _state == IslandState.Compact && _activeAgent is not null);
+        var running = _tabs.Activity.CompactRunning;
         (string Title, string Source, string State, int Count)? next = ActivityPanel.Options.Compact && running.Length > 0
             ? (running[0].Title, running[0].Source, running[0].State, running.Length) : null;
         var message = _tabs.Activity.CompactMessage;
@@ -471,7 +472,7 @@ internal sealed class IslandWindow : Window
         bool returnToTaskbar = visualState == IslandState.Compact && (previousState != IslandState.Compact || completed is not null);
         double panelWidth = ExpandedWidth();
         double panelHeight = visualState == IslandState.Expanded
-            ? _tabs.IsWebPage ? ExpandedWebHeight() : _tabs.IsCalendarPage ? 424 : _tabs.IsHomePage || _tabs.IsMessagesPage ? 390 : _tabs.IsTodoPage ? PanelHeight + 65 : PanelHeight
+            ? _tabs.IsWebPage ? ExpandedWebHeight() : _tabs.IsCalendarPage ? 424 : _tabs.UsesHomeSize || _tabs.IsMessagesPage ? 390 : _tabs.IsTodoPage ? PanelHeight + 65 : PanelHeight
             : PanelHeight;
         if (visualState == IslandState.Expanded)
         {
@@ -1192,7 +1193,7 @@ internal sealed class IslandWindow : Window
         var work = screen.WorkingArea;
         double dpi = GetTargetDpi(new System.Drawing.Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
         double available = work.Width * 9600d / (dpi * _preferences.Scale);
-        if (preferred is null && _tabs.IsHomePage) return Math.Max(1, Math.Min(target, available - 28));
+        if (preferred is null && _tabs.UsesHomeSize) return Math.Max(1, Math.Min(target, available - 28));
         return FitExpandedWidth(target, available);
     }
 

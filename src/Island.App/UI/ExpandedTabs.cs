@@ -32,13 +32,20 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly FileShelf _shelf = new();
     private readonly TodoView _todo = new();
     private readonly JiraCreateView _jira = new();
+    private readonly ContentControl _jiraTasksPage = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch
+    };
+    private JiraTasksView? _jiraTasks;
+    private bool _jiraTasksFieldsChanged;
     public ActivityPanel Activity { get; } = new();
     public XiaohongshuPage Xiaohongshu { get; } = new();
     public bool IsWebPage => ReferenceEquals(_page.Child, Xiaohongshu);
     public bool IsTodoPage => ReferenceEquals(_page.Child, _todo);
     public double PreferredWidth => _selectedPage switch
     {
-        IslandPage.Home => IslandHome.BoardWidth + 30,
+        IslandPage.Home or IslandPage.Jira or IslandPage.JiraTasks => IslandHome.BoardWidth + 30,
         IslandPage.Calendar => 960,
         IslandPage.Xiaohongshu => 780,
         IslandPage.Todo or IslandPage.Agent => 670,
@@ -72,6 +79,7 @@ internal sealed class ExpandedTabs : DockPanel
     private QuotaSnapshot _quotaSnapshot = new([]);
     private IslandPage _selectedPage = IslandPage.Home;
     public bool IsHomePage => _selectedPage == IslandPage.Home;
+    public bool UsesHomeSize => _selectedPage is IslandPage.Home or IslandPage.Jira or IslandPage.JiraTasks;
     public bool IsCalendarPage => _selectedPage == IslandPage.Calendar;
     public bool IsMessagesPage => _selectedPage == IslandPage.Messages;
     public Border DragGrip { get; }
@@ -81,16 +89,17 @@ internal sealed class ExpandedTabs : DockPanel
     private long _lastVolumeRead;
 
     public bool IsEditing => IsMouseCaptureWithin || IsEditingTodo || _todo.IsDatePickerOpen;
-    public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing || _jira.HoldsKeyboard;
+    public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true;
     public void ReleaseTodoEditorFocus(bool outsideWindow = false)
     {
         _todo.ReleaseEditorFocus(outsideWindow);
-        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); _jira.ReleaseKeyboard(); }
+        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); _jira.ReleaseKeyboard(); _jiraTasks?.ReleaseKeyboard(); }
     }
+    private event Action<bool>? JiraTasksEditingChanged;
     public event Action<bool> TodoEditingChanged
     {
-        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _jira.EditingChanged += value; }
-        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _jira.EditingChanged -= value; }
+        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; }
+        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; }
     }
     public event Action? CompactLyricsToggled;
     public event Action TodoItemsChanged
@@ -164,6 +173,8 @@ internal sealed class ExpandedTabs : DockPanel
         AddPage(IslandPage.Todo, _todo);
         AddPage(IslandPage.Calendar, _calendar);
         AddPage(IslandPage.Jira, _jira);
+        AddPage(IslandPage.JiraTasks, _jiraTasksPage);
+        JiraFieldPreferences.Changed += creation => { if (!creation) _jiraTasksFieldsChanged = true; };
         AddPage(IslandPage.Messages, Activity.Messages);
         ActivityPanel.SettingsChanged += () => ApplyPreferences(_preferences);
         ClipboardSettings.Changed += () =>
@@ -185,9 +196,9 @@ internal sealed class ExpandedTabs : DockPanel
         jiraTasks.Padding = new Thickness(10, 3, 10, 3);
         jiraTasks.Height = 25;
         jiraTasks.VerticalAlignment = VerticalAlignment.Center;
-        jiraTasks.ToolTip = "打开 Jira 任务列表";
+        jiraTasks.ToolTip = "在独立窗口打开 Jira 任务列表";
         System.Windows.Automation.AutomationProperties.SetName(jiraTasks, "Jira 任务列表");
-        jiraTasks.Click += (_, _) => JiraTasksWindow.Open(_preferences);
+        jiraTasks.Click += (_, _) => OpenJiraTasksWindow();
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Children = { jiraTasks, refresh, settingsButton } };
         var nav = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = _navigation };
         nav.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
@@ -399,6 +410,7 @@ internal sealed class ExpandedTabs : DockPanel
     public bool CanShowAgent => _enabled.Contains(IslandPage.Agent);
     public bool IsAgentPage => _selectedPage == IslandPage.Agent;
     public void OpenAgentPage() => SelectPage(IslandPage.Agent);
+    public void OpenJiraTasksWindow() => JiraTasksWindow.Open(_preferences, _todo.AddJiraTodo);
 
     public void OpenAllMessages()
     {
@@ -486,10 +498,20 @@ internal sealed class ExpandedTabs : DockPanel
         bool wasWebPage = IsWebPage;
         bool wasTodoPage = IsTodoPage;
         double previousWidth = PreferredWidth;
+        bool previouslyHomeSized = UsesHomeSize;
         if (key != IslandPage.Todo) _todo.CancelEditing();
         if (key != IslandPage.Home) _dashboard.Countdown.Cancel();
         if (key != IslandPage.Calendar) _calendar.CancelEdit();
         if (key != IslandPage.Jira) _jira.ReleaseKeyboard();
+        if (key != IslandPage.JiraTasks) _jiraTasks?.ReleaseKeyboard();
+        else if (_jiraTasks is null || _jiraTasksFieldsChanged)
+        {
+            _jiraTasks?.Close();
+            _jiraTasks = new JiraTasksView(_todo.AddJiraTodo, OpenJiraTasksWindow);
+            _jiraTasks.EditingChanged += editing => JiraTasksEditingChanged?.Invoke(editing);
+            _jiraTasksPage.Content = _jiraTasks;
+            _jiraTasksFieldsChanged = false;
+        }
         _selectedPage = key;
         _shelfColumn.Child = null;
         _shelfPage.Child = null;
@@ -500,7 +522,7 @@ internal sealed class ExpandedTabs : DockPanel
         _clipboardPage.ColumnDefinitions[1].Width = HasShelf ? new GridLength(42, GridUnitType.Star) : new GridLength(0);
         var selected = _pages[key];
         _page.Child = selected.Page;
-        if (wasWebPage != IsWebPage || wasTodoPage != IsTodoPage || previousWidth != PreferredWidth)
+        if (wasWebPage != IsWebPage || wasTodoPage != IsTodoPage || previousWidth != PreferredWidth || previouslyHomeSized != UsesHomeSize)
             ExpandedLayoutChanged?.Invoke();
         foreach (Button button in _navigation.Children)
         {

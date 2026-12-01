@@ -17,10 +17,45 @@ using Island.App.Providers;
 
 namespace Island.App.UI;
 
+internal sealed record JiraTodoResult(bool Saved, bool AlreadyExists, DateOnly? Day);
+
 internal sealed class JiraTasksWindow : Window
 {
-    private const int PageSize = 50;
     private static JiraTasksWindow? _openWindow;
+
+    public static void Open(IslandPreferences preferences, Func<JiraTaskRow, DateOnly, JiraTodoResult> addToTodo)
+    {
+        if (_openWindow is null)
+        {
+            _openWindow = new JiraTasksWindow(preferences, addToTodo);
+            _openWindow.Show();
+        }
+        if (_openWindow.WindowState == WindowState.Minimized) _openWindow.WindowState = WindowState.Normal;
+        _openWindow.Activate();
+    }
+
+    private JiraTasksWindow(IslandPreferences preferences, Func<JiraTaskRow, DateOnly, JiraTodoResult> addToTodo)
+    {
+        Title = "Jira 任务列表";
+        Width = Math.Min(1450, SystemParameters.WorkArea.Width * .94);
+        Height = Math.Min(840, SystemParameters.WorkArea.Height * .91);
+        MinWidth = 560;
+        MinHeight = 380;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
+        UseLayoutRounding = true;
+        IslandTheme.Apply(Resources, preferences);
+        SetResourceReference(BackgroundProperty, IslandTheme.BackgroundColor);
+        SetResourceReference(ForegroundProperty, IslandTheme.Ink);
+        var view = new JiraTasksView(addToTodo);
+        Content = view;
+        Closed += (_, _) => { view.Close(); _openWindow = null; };
+    }
+}
+
+internal sealed class JiraTasksView : DockPanel
+{
+    private const int PageSize = 50;
     private readonly JiraMultiFilter _project = new("项目", "按项目代号或名称筛选并选择");
     private readonly JiraMultiFilter _type = new("问题类型", "按类型名称筛选并选择");
     private readonly JiraMultiFilter _statusFilter = new("状态", "按状态名称筛选并选择");
@@ -38,6 +73,8 @@ internal sealed class JiraTasksWindow : Window
     private readonly Button _previous = Button("上一页");
     private readonly Button _next = Button("下一页");
     private readonly Button _openIssue = Button("在 Jira 打开");
+    private readonly Button _addTodo = Button("加入待办");
+    private readonly Func<JiraTaskRow, DateOnly, JiraTodoResult> _addToTodo;
     private readonly TextBlock _feedback = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly DataGrid _grid = new()
     {
@@ -58,44 +95,32 @@ internal sealed class JiraTasksWindow : Window
     private string? _username;
     private bool _readHistory = true;
     private bool _closed;
+    private bool _initialized;
     private readonly Dictionary<string, JiraFieldRule> _rules = JiraFieldPreferences.Load(false);
     private readonly Dictionary<string, FrameworkElement> _extraFilters = [];
     private readonly Dictionary<string, JiraMultiFilter> _mainFilters;
 
-    public static void Open(IslandPreferences preferences)
+    public bool HoldsKeyboard { get; private set; }
+    public event Action<bool>? EditingChanged;
+
+    public JiraTasksView(Func<JiraTaskRow, DateOnly, JiraTodoResult> addToTodo, Action? openStandalone = null)
     {
-        if (_openWindow is null)
+        _addToTodo = addToTodo;
+        bool embedded = openStandalone is not null;
+        Resources.MergedDictionaries.Add(new ResourceDictionary
         {
-            var window = new JiraTasksWindow(preferences);
-            _openWindow = window;
-            window.Closed += (_, _) => _openWindow = null;
-            window.Show();
-        }
-        if (_openWindow is not { } active) return;
-        if (active.WindowState == WindowState.Minimized) active.WindowState = WindowState.Normal;
-        active.Activate();
-    }
-
-    private JiraTasksWindow(IslandPreferences preferences)
-    {
-        Title = "Jira 任务列表";
-        Width = Math.Min(1450, SystemParameters.WorkArea.Width * .94);
-        Height = Math.Min(840, SystemParameters.WorkArea.Height * .91);
-        MinWidth = 560;
-        MinHeight = 380;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
-        UseLayoutRounding = true;
-        IslandTheme.Apply(Resources, preferences);
-        foreach (var name in new[] { "IslandChrome", "JiraChrome" })
-            Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri($"/Island;component/UI/{name}.xaml", UriKind.Relative) });
-        SetResourceReference(BackgroundProperty, IslandTheme.BackgroundColor);
-        SetResourceReference(ForegroundProperty, IslandTheme.Ink);
-
-        var layout = new DockPanel { Margin = new Thickness(20) };
-        var heading = new TextBlock { Text = Title, FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 14) };
-        DockPanel.SetDock(heading, Dock.Top);
-        layout.Children.Add(heading);
+            Source = new Uri("/Island;component/UI/IslandChrome.xaml", UriKind.Relative)
+        });
+        Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative)
+        });
+        Margin = new Thickness(embedded ? 0 : 20);
+        var heading = new TextBlock { Text = "Jira 任务列表", FontSize = embedded ? 18 : 24,
+            FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var headingRow = new DockPanel { Margin = new Thickness(0, 0, 0, embedded ? 5 : 14) };
+        SetDock(headingRow, Dock.Top);
+        Children.Add(headingRow);
 
         var fields = new UniformGrid { Columns = 3 };
         _mainFilters = new()
@@ -125,26 +150,53 @@ internal sealed class JiraTasksWindow : Window
             dates.Children.Add(DateRange("计划设计完成时间", _designFrom, _designTo));
         var filterActions = new StackPanel { Orientation = Orientation.Horizontal, Children = { _search, _reset } };
         var filterArea = new ScrollViewer { Content = new StackPanel { Children = { fields, dates } },
-            MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            MaxHeight = embedded ? 116 : 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var filters = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(12, 10, 8, 10),
             Margin = new Thickness(0, 0, 0, 12), Child = new StackPanel { Children = { filterArea, filterActions } } };
         filters.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
         DockPanel.SetDock(filters, Dock.Top);
-        layout.Children.Add(filters);
+        if (embedded)
+        {
+            filters.Visibility = Visibility.Collapsed;
+            var filterToggle = Button("筛选");
+            var standalone = Button("独立窗口");
+            filterToggle.Click += (_, _) =>
+            {
+                bool show = filters.Visibility != Visibility.Visible;
+                filters.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                filterToggle.Content = show ? "收起筛选" : "筛选";
+            };
+            standalone.Click += (_, _) => openStandalone?.Invoke();
+            var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { filterToggle, standalone } };
+            SetDock(quick, Dock.Right);
+            headingRow.Children.Add(quick);
+            PreviewMouseDown += (_, _) =>
+            {
+                if (HoldsKeyboard) return;
+                HoldsKeyboard = true;
+                EditingChanged?.Invoke(true);
+            };
+        }
+        headingRow.Children.Add(heading);
+        Children.Add(filters);
 
-        var nav = new StackPanel { Orientation = Orientation.Horizontal, Children = { _openIssue, _previous, _next } };
+        var nav = new StackPanel { Orientation = Orientation.Horizontal, Children = { _addTodo, _openIssue, _previous, _next } };
+        ToolTipService.SetShowOnDisabled(_addTodo, true);
         DockPanel.SetDock(nav, Dock.Right);
         _feedback.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         var pagination = new DockPanel { Children = { nav, _feedback } };
         var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Children = { pagination, _totals } };
         DockPanel.SetDock(footer, Dock.Bottom);
-        layout.Children.Add(footer);
+        Children.Add(footer);
         ConfigureGrid();
-        layout.Children.Add(_grid);
-        Content = layout;
+        Children.Add(_grid);
 
-        Loaded += async (_, _) => await Search();
-        Closed += (_, _) => { _closed = true; _totalsRequest?.Cancel(); };
+        Loaded += async (_, _) =>
+        {
+            if (_initialized || _closed) return;
+            _initialized = true;
+            await Search();
+        };
         BindUserOptions(_developer, "customfield_10108");
         BindUserOptions(_assignee, "assignee");
         _version.Notice("先选项目，再选解决版本。");
@@ -172,6 +224,7 @@ internal sealed class JiraTasksWindow : Window
         _previous.Click += async (_, _) => await Load(_appliedFilter, Math.Max(0, _startAt - PageSize));
         _next.Click += async (_, _) => await Load(_appliedFilter, _startAt + PageSize);
         _openIssue.Click += (_, _) => OpenSelectedIssue();
+        _addTodo.Click += (_, _) => AddSelectedToTodo();
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.MouseDoubleClick += (_, e) =>
         {
@@ -179,6 +232,20 @@ internal sealed class JiraTasksWindow : Window
                 OpenSelectedIssue();
         };
         UpdateButtons();
+    }
+
+    public void Close()
+    {
+        _closed = true;
+        _totalsRequest?.Cancel();
+        ReleaseKeyboard();
+    }
+
+    public void ReleaseKeyboard()
+    {
+        if (!HoldsKeyboard) return;
+        HoldsKeyboard = false;
+        EditingChanged?.Invoke(false);
     }
 
     private async Task LoadOptions()
@@ -500,6 +567,25 @@ internal sealed class JiraTasksWindow : Window
         _previous.IsEnabled = !_busy && _startAt > 0;
         _next.IsEnabled = !_busy && _startAt + PageSize < _total;
         _openIssue.IsEnabled = _grid.SelectedItem is JiraTaskRow;
+        _addTodo.IsEnabled = TryGetPlannedDay(_grid.SelectedItem as JiraTaskRow, out _);
+        _addTodo.ToolTip = _grid.SelectedItem is not JiraTaskRow ? "先选择一条 Jira 任务"
+            : _addTodo.IsEnabled ? "按计划开发完成日期加入待办" : "这条任务没有计划开发完成日期";
+    }
+
+    private static bool TryGetPlannedDay(JiraTaskRow? row, out DateOnly day) =>
+        DateOnly.TryParseExact(row?.DevelopmentDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
+
+    private void AddSelectedToTodo()
+    {
+        if (_grid.SelectedItem is not JiraTaskRow row || !TryGetPlannedDay(row, out var day)) return;
+        var result = _addToTodo(row, day);
+        _feedback.Text = result switch
+        {
+            { Saved: true } => $"已将 {row.Key} 加入 {day:yyyy-MM-dd} 的待办。",
+            { AlreadyExists: true, Day: { } existing } => $"{row.Key} 已在 {existing:yyyy-MM-dd} 的待办里。",
+            { AlreadyExists: true } => $"{row.Key} 已在待办里。",
+            _ => "无法保存待办，请检查本地待办数据。"
+        };
     }
 
     private void OpenSelectedIssue()

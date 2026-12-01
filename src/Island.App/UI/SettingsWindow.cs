@@ -19,6 +19,7 @@ internal sealed class SettingsWindow : Window
     public Action? ShowCalendarSettings { get; private set; }
     public event Action? ExitRequested;
     public event Action? OpenJiraCreateRequested;
+    public event Action? OpenJiraTasksRequested;
     private IslandPreferences _appearance = new();
 
     public void SyncTheme(IslandPreferences preferences)
@@ -230,7 +231,7 @@ internal sealed class SettingsWindow : Window
             Content = new StackPanel { Children = { SettingsRows.Row("创建开发任务或子任务", openJiraCreate), new JiraFieldSettings(true) } } },
             keywords: "Jira 新建 工单 字段 默认值");
         var openJiraTasks = JiraSettings.ActionButton("打开任务列表", "\uE8A9");
-        openJiraTasks.Click += (_, _) => JiraTasksWindow.Open(_appearance);
+        openJiraTasks.Click += (_, _) => OpenJiraTasksRequested?.Invoke();
         AddPage("任务列表", "\uE8A9", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = new StackPanel { Children = { SettingsRows.Row("查询 Jira 任务", openJiraTasks), new JiraFieldSettings(false) } } },
             keywords: "Jira 搜索 筛选 开发人 工单 字段 默认值");

@@ -12,6 +12,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Island.App.Persistence;
+using Island.App.Providers;
 using Island.Core.Events;
 using Microsoft.Win32;
 
@@ -278,6 +279,17 @@ internal sealed class TodoView : Grid
 
     internal bool AddCalendarTodo(DateTime day, string title) =>
         Replace(new TodoItem(Guid.NewGuid(), title, null, 0, PlannedDay: DateOnly.FromDateTime(day)));
+
+    internal JiraTodoResult AddJiraTodo(JiraTaskRow task, DateOnly day)
+    {
+        string url = JiraClient.Site + "/browse/" + Uri.EscapeDataString(task.Key);
+        var existing = _store.Items.FirstOrDefault(item => string.Equals(item.Url, url, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null) return new JiraTodoResult(false, true, existing.PlannedDay);
+
+        string title = string.IsNullOrWhiteSpace(task.Summary) ? task.Key : $"{task.Key} · {task.Summary}";
+        bool saved = Replace(new TodoItem(Guid.NewGuid(), title, null, 0, Url: url, PlannedDay: day));
+        return new JiraTodoResult(saved, false, saved ? day : null);
+    }
 
     internal TodoItem[] ItemsOn(DateTime date)
     {

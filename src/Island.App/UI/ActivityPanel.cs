@@ -109,6 +109,14 @@ internal sealed partial class ActivityPanel
     public Grid Messages { get; } = new();
     public AgentActivity[] Running => _sessions.Values.Where(x => Visible(x) && !x.Archived && x.State is "运行中" or "待确认")
         .OrderByDescending(x => x.Time).ToArray();
+    public AgentActivity[] CompactRunning => _sessions.Values.Where(Visible)
+        .GroupBy(item => (item.Source, item.Id))
+        .Select(group => group.OrderByDescending(item => item.Time).ThenBy(IsActiveInCompact).First())
+        .Where(IsActiveInCompact)
+        .OrderByDescending(item => item.Time).ToArray();
+
+    private static bool IsActiveInCompact(AgentActivity item) =>
+        !item.Archived && (item.State == "待确认" || item.State == "运行中" && item.ReplyMarker != "…");
 
     public ActivityPanel()
     {
@@ -226,7 +234,7 @@ internal sealed partial class ActivityPanel
         return item.Title;
     }
 
-    public void Poll(Func<IslandEvent, bool> publish, bool restoring = false)
+    public void Poll(Func<IslandEvent, bool> publish, bool restoring = false, bool showingCompactAgent = false)
     {
         try
         {
@@ -252,7 +260,8 @@ internal sealed partial class ActivityPanel
                     GetWindowThreadProcessId(GetForegroundWindow(), out var foreground) != 0 &&
                     foreground == activity.HostPid && Reply(activity, "terminal"))
                     activity = activity with { State = "请查看终端", Request = "", Detail = "" };
-                if (Options.ReplyMarkers && activity.State == "已完成")
+                bool turnCompleted = activity.State == "已完成";
+                if (Options.ReplyMarkers && turnCompleted)
                     activity = activity with { State = activity.ReplyMarker switch
                     {
                         "↩" => "等你回复",
@@ -301,7 +310,8 @@ internal sealed partial class ActivityPanel
                 catch (UnauthorizedAccessException) { }
                 bool announce = !restoring && age <= TimeSpan.FromMinutes(3);
                 if (announce && Options.Sound && previous?.State != activity.State) System.Media.SystemSounds.Asterisk.Play();
-                if (announce && (activity.State == "待确认" && CanReply(activity) || activity.State == "已完成" && Options.Completed ||
+                bool restoringCompact = turnCompleted && showingCompactAgent && previous is not null && IsActiveInCompact(previous);
+                if (announce && !restoringCompact && (activity.State == "待确认" && CanReply(activity) || activity.State == "已完成" && Options.Completed ||
                     activity.State is "出错" or "待确认" or "等你回复" && Options.Attention))
                     publish(new IslandEvent(activity.Source, IslandEventType.Notification, activity.State,
                         activity.Title, timeout: TimeSpan.FromSeconds(Options.Seconds)));
