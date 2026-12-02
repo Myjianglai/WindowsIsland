@@ -236,7 +236,7 @@ internal sealed partial class ActivityPanel
         Messages.Children.Add(grid);
     }
 
-    private ContextMenu ReaderMenu(Button target)
+    internal static ContextMenu ReaderMenu(Button target)
     {
         var menu = new ContextMenu { PlacementTarget = target, Placement = System.Windows.Controls.Primitives.PlacementMode.Custom,
             StaysOpen = false, MinWidth = 188 };

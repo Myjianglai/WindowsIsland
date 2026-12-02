@@ -9,12 +9,12 @@ using System.Windows.Input;
 
 namespace Island.App.UI;
 
-internal sealed class FileShelf : StackPanel
+internal sealed class FileShelf : DockPanel
 {
     private readonly List<string> _paths = [];
     private readonly Dictionary<string, DateTimeOffset> _added = new(StringComparer.OrdinalIgnoreCase);
     private readonly StackPanel _rows = new();
-    private readonly StackPanel _empty = new() { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 40, 0, 0) };
+    private readonly StackPanel _empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _status = ExpandedTabs.Label("把文件拖到小岛，可临时收集或拖出。", 12, IslandTheme.Muted);
     public event Action? CountChanged;
     public int Count => _paths.Count;
@@ -23,16 +23,20 @@ internal sealed class FileShelf : StackPanel
     {
         var title = ExpandedTabs.Label("文件中转", 15);
         title.Margin = new Thickness(0, 0, 0, 9);
+        SetDock(title, Dock.Top);
         Children.Add(title);
         var icon = PanelIcons.Page(Persistence.IslandPage.Shelf);
-        icon.Width = icon.Height = 32;
+        icon.Width = icon.Height = 23;
         icon.Margin = new Thickness(0, 0, 0, 10);
         _empty.Children.Add(icon);
         _empty.Children.Add(ExpandedTabs.Label("把文件拖到这里", 13, IslandTheme.Muted));
-        Children.Add(_empty);
         _status.Visibility = Visibility.Collapsed;
+        SetDock(_status, Dock.Top);
         Children.Add(_status);
-        Children.Add(new ScrollViewer { Content = _rows, MaxHeight = 176, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Children.Add(new Grid
+        {
+            Children = { new ScrollViewer { Content = _rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, _empty }
+        });
     }
 
     public void AddFiles(IEnumerable<string> paths)

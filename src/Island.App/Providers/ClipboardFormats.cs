@@ -130,6 +130,39 @@ internal static class ClipboardFormats
         return data;
     }
 
+    public static bool IsImageFile(string path) => Path.GetExtension(path).ToLowerInvariant()
+        is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tiff" or ".tif";
+
+    public static byte[]? TryReadFileThumbnail(string path)
+    {
+        // Do not open UNC paths or mapped network drives while rendering history.
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/'))
+            return null;
+        try
+        {
+            if (new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable))
+                return null;
+            using var input = File.OpenRead(path);
+            if (input.Length is 0 or > MaxImage) return null;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.StreamSource = input;
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 160;
+            image.EndInit();
+            using var output = new MemoryStream();
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            encoder.Save(output);
+            return output.ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException
+            or NotSupportedException or ArgumentException or System.Runtime.InteropServices.ExternalException)
+        {
+            return null;
+        }
+    }
+
     private static bool TryPngSize(byte[] png, out int width, out int height)
     {
         width = height = 0;

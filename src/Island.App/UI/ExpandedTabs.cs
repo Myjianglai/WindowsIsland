@@ -24,7 +24,7 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly CalendarAgenda _calendar;
     private readonly ScrollViewer _music = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-    private readonly ClipboardHistoryView _clipboard = new();
+    private readonly ClipboardHistoryView _clipboard = new(limitVisibleRows: false);
     private readonly Grid _clipboardPage = new();
     private readonly Border _shelfColumn = new();
     private readonly Border _shelfPage = new();
@@ -49,19 +49,19 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly TextBlock _headerClock = Label("", 13, Muted);
     private readonly List<(TextBlock Label, DateTimeOffset? Reset)> _resets = [];
     private IslandPage[] _enabled = [];
-    private readonly TextBlock _title = Label("请在设置中启用音乐", 17);
-    private readonly TextBlock _artist = Label("", 12, Muted);
+    private readonly TextBlock _title = Label("请在设置中启用音乐", 22);
+    private readonly TextBlock _artist = Label("", 14, Muted);
     private readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
     private readonly Slider _progress = new() { Height = 20, Maximum = 1, Focusable = false, ToolTip = "播放进度" };
     private readonly Slider _volume = new() { Height = 20, Maximum = 1, IsMoveToPointEnabled = true, Focusable = false, ToolTip = "系统音量" };
     private readonly TextBlock _volumeValue = Label("系统音量", 11, Muted);
     private readonly TextBlock _previousLyric = Label("", 13, Muted);
-    private readonly TextBlock _lyric = Label("暂无同步歌词", 16);
+    private readonly TextBlock _lyric = Label("暂无同步歌词", 19);
     private readonly TextBlock _nextLyric = Label("", 13, Muted);
     private readonly TextBlock _time = Label("", 11);
     private readonly TextBlock _remainingTime = Label("", 11, Muted);
     private readonly Button _compactLyricButton = MakeFlatButton("歌词上岛");
-    private readonly StackPanel _controls = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly WrapPanel _controls = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private MediaSnapshot? _media;
     private IReadOnlyList<IslandAction> _mediaActions = [];
@@ -77,17 +77,18 @@ internal sealed class ExpandedTabs : DockPanel
     private long _lastVolumeRead;
 
     public bool IsEditing => IsMouseCaptureWithin || IsEditingTodo || _todo.IsDatePickerOpen;
-    public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true;
+    public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing ||
+        _clipboard.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true;
     public void ReleaseTodoEditorFocus(bool outsideWindow = false)
     {
         _todo.ReleaseEditorFocus(outsideWindow);
-        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); _jira.ReleaseKeyboard(); _jiraTasks?.ReleaseKeyboard(); }
+        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); _clipboard.ReleaseKeyboard(); _jira.ReleaseKeyboard(); _jiraTasks?.ReleaseKeyboard(); }
     }
     private event Action<bool>? JiraTasksEditingChanged;
     public event Action<bool> TodoEditingChanged
     {
-        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; }
-        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; }
+        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _clipboard.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; }
+        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _clipboard.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; }
     }
     public event Action? CompactLyricsToggled;
     public event Action TodoItemsChanged
@@ -147,14 +148,13 @@ internal sealed class ExpandedTabs : DockPanel
         AddPage(IslandPage.Home, _dashboard);
         AddPage(IslandPage.Overview, _home);
         AddPage(IslandPage.Music, _music);
-        _clipboardPage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58, GridUnitType.Star) });
-        _clipboardPage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42, GridUnitType.Star) });
+        _clipboardPage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64, GridUnitType.Star) });
+        _clipboardPage.ColumnDefinitions.Add(new ColumnDefinition());
+        _clipboardPage.RowDefinitions.Add(new RowDefinition());
+        _clipboardPage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        _clipboardPage.SizeChanged += (_, _) => FitClipboard();
         _clipboardPage.Children.Add(_clipboard);
-        _shelfColumn.Margin = new Thickness(12, 0, 0, 0);
-        _shelfColumn.Padding = new Thickness(10, 0, 0, 0);
-        _shelfColumn.BorderThickness = new Thickness(1, 0, 0, 0);
         _shelfColumn.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
-        Grid.SetColumn(_shelfColumn, 1);
         _clipboardPage.Children.Add(_shelfColumn);
         AddPage(IslandPage.Clipboard, _clipboardPage);
         AddPage(IslandPage.Quota, _quotas);
@@ -219,10 +219,11 @@ internal sealed class ExpandedTabs : DockPanel
         _page.Margin = new Thickness(2, 9, 2, 0);
         Children.Add(_page);
 
-        _title.FontWeight = FontWeights.Bold;
+        _title.FontWeight = FontWeights.SemiBold;
+        _artist.Margin = new Thickness(0, 4, 0, 0);
         var artwork = new Border
         {
-            Width = 84, Height = 84, Child = _cover, CornerRadius = new CornerRadius(12),
+            Width = 88, Height = 88, Child = _cover, CornerRadius = new CornerRadius(12),
             ClipToBounds = true, Margin = new Thickness(0, 0, 12, 0)
         };
         artwork.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
@@ -231,7 +232,7 @@ internal sealed class ExpandedTabs : DockPanel
         var transport = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         transport.Children.Add(new DockPanel { Children = { artwork, trackInfo } });
         _progress.SetResourceReference(StyleProperty, "IslandSlider");
-        _progress.Margin = new Thickness(0, 4, 0, 0);
+        _progress.Margin = new Thickness(0, 12, 0, 0);
         _volume.SetResourceReference(StyleProperty, "IslandSlider");
         transport.Children.Add(_progress);
         DockPanel.SetDock(_remainingTime, Dock.Right);
@@ -244,18 +245,17 @@ internal sealed class ExpandedTabs : DockPanel
         var lyrics = new Border { Padding = new Thickness(15, 0, 0, 0), BorderThickness = new Thickness(1, 0, 0, 0), Child = verses };
         lyrics.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
 
-        var musicLayout = new Grid { Margin = new Thickness(10, 5, 10, 0) };
+        var musicLayout = new Grid { Margin = new Thickness(14, 12, 14, 12) };
         musicLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(53, GridUnitType.Star) });
         musicLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(47, GridUnitType.Star) });
         musicLayout.RowDefinitions.Add(new RowDefinition());
         musicLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         musicLayout.Children.Add(transport);
         musicLayout.Children.Add(lyrics);
-        var musicPage = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        _music.Content = musicPage;
+        _music.Content = musicLayout;
 
-        var lyricToggle = MakeFlatButton("词");
-        lyricToggle.FontSize = 17;
+        var lyricToggle = MakeFlatButton("歌词");
+        lyricToggle.FontSize = 13;
         lyricToggle.ToolTip = "显示或隐藏歌词";
         void ShowLyrics(bool show)
         {
@@ -264,26 +264,25 @@ internal sealed class ExpandedTabs : DockPanel
             musicLayout.ColumnDefinitions[1].Width = show && !stacked ? new GridLength(47, GridUnitType.Star) : new GridLength(0);
             Grid.SetColumn(lyrics, stacked ? 0 : 1);
             Grid.SetRow(lyrics, stacked ? 1 : 0);
-            lyrics.Padding = stacked ? new Thickness(0, 10, 0, 0) : new Thickness(15, 0, 0, 0);
+            lyrics.Padding = stacked ? new Thickness(0, 14, 0, 0) : new Thickness(24, 0, 0, 0);
             lyrics.BorderThickness = stacked ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
-            transport.Margin = !show ? default : stacked ? new Thickness(0, 0, 0, 10) : new Thickness(0, 0, 15, 0);
+            transport.Margin = !show ? default : stacked ? new Thickness(0, 0, 0, 14) : new Thickness(0, 0, 24, 0);
             lyricToggle.SetResourceReference(Control.ForegroundProperty, show ? IslandTheme.Ink : IslandTheme.Muted);
             System.Windows.Automation.AutomationProperties.SetName(lyricToggle, show ? "隐藏歌词" : "显示歌词");
         }
         lyricToggle.Click += (_, _) => ShowLyrics(lyrics.Visibility != Visibility.Visible);
-        ShowLyrics(true);
-        _compactLyricButton.ToolTip = "在横向停靠的刘海或胶囊显示当前歌词";
-        _compactLyricButton.Click += (_, _) => CompactLyricsToggled?.Invoke();
         _music.ScrollChanged += (_, e) =>
         {
             if (e.ViewportWidthChange != 0) ShowLyrics(lyrics.Visibility == Visibility.Visible);
             if (e.ViewportHeightChange == 0) return;
-            musicPage.MinHeight = Math.Max(0, e.ViewportHeight - musicPage.Margin.Bottom);
-            artwork.Width = artwork.Height = Math.Clamp(e.ViewportHeight * 0.28, 54, 110);
-            _lyric.MaxHeight = Math.Clamp(e.ViewportHeight * 0.26, 38, 100);
+            musicLayout.MinHeight = Math.Max(0, e.ViewportHeight - musicLayout.Margin.Top - musicLayout.Margin.Bottom);
         };
-        var volumeButton = MakeFlatButton("");
-        volumeButton.FontFamily = new FontFamily("Segoe MDL2 Assets");
+        ShowLyrics(true);
+        _compactLyricButton.ToolTip = "在横向停靠的刘海或胶囊显示当前歌词";
+        _compactLyricButton.Click += (_, _) => CompactLyricsToggled?.Invoke();
+        var volumeButton = MakeFlatButton("");
+        volumeButton.Content = new TextBlock { Text = "\uE767", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 17 };
+        volumeButton.Width = 34;
         volumeButton.ToolTip = "系统音量";
         System.Windows.Automation.AutomationProperties.SetName(volumeButton, "系统音量");
         var volume = new DockPanel
@@ -294,32 +293,15 @@ internal sealed class ExpandedTabs : DockPanel
         DockPanel.SetDock(_volumeValue, Dock.Right);
         _volumeValue.Margin = new Thickness(8, 2, 0, 0);
         volumeButton.Click += (_, _) => volume.Visibility = volume.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center, Children = { _compactLyricButton, volumeButton } };
-        var toolbar = new Grid { Margin = new Thickness(4, 8, 4, 0), MaxWidth = 460 };
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition());
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition());
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        lyricToggle.HorizontalAlignment = HorizontalAlignment.Center;
-        Grid.SetColumn(_controls, 1);
-        Grid.SetColumn(actions, 2);
-        toolbar.Children.Add(lyricToggle);
-        toolbar.Children.Add(_controls);
-        toolbar.Children.Add(actions);
-        toolbar.SizeChanged += (_, e) =>
-        {
-            bool narrow = e.NewSize.Width < 350;
-            Grid.SetRow(actions, narrow ? 1 : 0);
-            Grid.SetColumn(actions, narrow ? 0 : 2);
-            Grid.SetColumnSpan(actions, narrow ? 3 : 1);
-        };
-        SetDock(volume, Dock.Bottom);
-        SetDock(toolbar, Dock.Bottom);
-        musicPage.Children.Add(volume);
-        musicPage.Children.Add(toolbar);
-        musicPage.Children.Add(musicLayout);
+        var actions = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 5, 0, 0),
+            Children = { lyricToggle, _compactLyricButton, volumeButton } };
+        _controls.HorizontalAlignment = HorizontalAlignment.Left;
+        _controls.Margin = new Thickness(0, 8, 0, 0);
+        transport.Children.Add(_controls);
+        transport.Children.Add(actions);
+        volume.HorizontalAlignment = HorizontalAlignment.Left;
+        transport.Children.Add(volume);
         _progress.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler((_, e) =>
         {
             if (e.ChangedButton != MouseButton.Left) return;
@@ -507,6 +489,21 @@ internal sealed class ExpandedTabs : DockPanel
         _pages.Add(key, (button, page));
     }
 
+    private void FitClipboard()
+    {
+        bool stacked = HasShelf && _clipboardPage.ActualWidth < 650;
+        _clipboardPage.ColumnDefinitions[1].Width = HasShelf && !stacked
+            ? new GridLength(36, GridUnitType.Star) : new GridLength(0);
+        _clipboardPage.RowDefinitions[0].Height = new GridLength(stacked ? 2 : 1, GridUnitType.Star);
+        _clipboardPage.RowDefinitions[1].Height = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+
+        Grid.SetColumn(_shelfColumn, stacked ? 0 : 1);
+        Grid.SetRow(_shelfColumn, stacked ? 1 : 0);
+        _shelfColumn.Margin = stacked ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
+        _shelfColumn.Padding = stacked ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
+        _shelfColumn.BorderThickness = stacked ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+    }
+
     private void SelectPage(IslandPage key)
     {
         bool wasWebPage = IsWebPage;
@@ -531,7 +528,7 @@ internal sealed class ExpandedTabs : DockPanel
             _shelfColumn.Child = _shelf;
         else if (key == IslandPage.Shelf)
             _shelfPage.Child = _shelf;
-        _clipboardPage.ColumnDefinitions[1].Width = HasShelf ? new GridLength(42, GridUnitType.Star) : new GridLength(0);
+        FitClipboard();
         var selected = _pages[key];
         _page.Child = selected.Page;
         if (wasWebPage != IsWebPage || wasCalendarPage != IsCalendarPage)
@@ -588,7 +585,7 @@ internal sealed class ExpandedTabs : DockPanel
         if (!_enabled.Contains(IslandPage.Clipboard)) return;
         if (!ClipboardSettings.Options.Separate) { SelectPage(IslandPage.Clipboard); return; }
         if (_clipboardWindow is not null) { _clipboardWindow.Activate(); return; }
-        var view = new ClipboardHistoryView { Margin = new Thickness(12) };
+        var view = new ClipboardHistoryView(limitVisibleRows: true) { Margin = new Thickness(12) };
         if (_lastClipboard is { } message) view.Update(message);
         _popupClipboard = view;
         _clipboardWindow = new Window { Title = "剪贴板历史", Width = 420, Height = 370,
@@ -730,11 +727,14 @@ internal sealed class ExpandedTabs : DockPanel
             var action = _mediaActions[slot];
             var button = MakeFlatButton(action.Label);
             if (PanelIcons.Playback(action.Label) is { } icon)
+            {
+                icon.Width = icon.Height = 19;
                 button.Content = icon;
-            button.MinWidth = 42;
-            button.Height = 29;
+            }
+            button.MinWidth = 40;
+            button.Height = 36;
             button.Margin = new Thickness(2, 0, 2, 0);
-            button.Padding = new Thickness(6, 3, 6, 3);
+            button.Padding = new Thickness(8, 4, 8, 4);
             button.ToolTip = action.Label;
             System.Windows.Automation.AutomationProperties.SetName(button, action.Label);
             button.Click += async (_, _) =>

@@ -27,7 +27,8 @@ public sealed record MediaSnapshot(
 
 public enum ClipboardKind { Text, Image, Files }
 public sealed record ClipboardPreview(string Preview, bool IsPinned, IslandAction Copy, IslandAction TogglePin,
-    ClipboardKind Kind = ClipboardKind.Text, ReadOnlyMemory<byte> Image = default, Guid Id = default, DateTimeOffset? AddedAt = null);
+    ClipboardKind Kind = ClipboardKind.Text, ReadOnlyMemory<byte> Image = default, Guid Id = default, DateTimeOffset? AddedAt = null,
+    string? SearchText = null, bool IsImageFile = false);
 public sealed record ClipboardSnapshot(IReadOnlyList<ClipboardPreview> Entries, IslandAction Clear);
 
 public sealed record QuotaMetric(string Key, string Label, double? Used, DateTimeOffset? Reset);

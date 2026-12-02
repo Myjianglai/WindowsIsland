@@ -10,13 +10,13 @@ namespace Island.App.UI;
 
 internal sealed class SystemDashboard : Grid
 {
-    private readonly TextBlock _cpu = ExpandedTabs.Label("—", 25);
+    private readonly TextBlock _cpu = ExpandedTabs.Label("—", 27);
     private readonly UniformGrid _cores = new() { Rows = 1, Height = 54, Margin = new Thickness(0, 7, 0, 10) };
-    private readonly TextBlock _memory = ExpandedTabs.Label("—", 12);
+    private readonly TextBlock _memory = ExpandedTabs.Label("—", 14);
     private readonly ProgressBar _memoryBar = new() { Height = 5, Minimum = 0, Maximum = 100, Margin = new Thickness(7, 0, 0, 0) };
-    private readonly TextBlock _download = ExpandedTabs.Label("↓ —", 12);
-    private readonly TextBlock _upload = ExpandedTabs.Label("↑ —", 12);
-    private readonly TextBlock _battery = ExpandedTabs.Label("", 11, IslandTheme.Muted);
+    private readonly TextBlock _download = ExpandedTabs.Label("↓ —", 13);
+    private readonly TextBlock _upload = ExpandedTabs.Label("↑ —", 13);
+    private readonly TextBlock _battery = ExpandedTabs.Label("", 13, IslandTheme.Muted);
     private readonly TextBlock _empty = ExpandedTabs.Label("在「设置 → 数据源」启用系统监控", 12, IslandTheme.Muted);
     private readonly StackPanel _ranking = new();
     private readonly Button _cpuSort = ExpandedTabs.MakeButton("CPU");
@@ -31,14 +31,19 @@ internal sealed class SystemDashboard : Grid
         Margin = new Thickness(5, 6, 3, 0);
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58, GridUnitType.Star) });
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42, GridUnitType.Star) });
+        RowDefinitions.Add(new RowDefinition());
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
 
-        var left = new StackPanel { Margin = new Thickness(0, 0, 18, 0) };
+        var left = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
+        left.Children.Add(Heading("系统资源"));
+        var readings = new ScrollViewer { Content = left, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var cpuHeading = new StackPanel { Orientation = Orientation.Horizontal };
         cpuHeading.Children.Add(Badge("C", _blue));
         _cpu.FontWeight = FontWeights.SemiBold;
         _cpu.Margin = new Thickness(8, 0, 6, 0);
         cpuHeading.Children.Add(_cpu);
-        var cpuName = ExpandedTabs.Label("CPU", 11, IslandTheme.Muted);
+        var cpuName = ExpandedTabs.Label("CPU", 13, IslandTheme.Muted);
         cpuName.VerticalAlignment = VerticalAlignment.Center;
         cpuHeading.Children.Add(cpuName);
         left.Children.Add(cpuHeading);
@@ -66,23 +71,51 @@ internal sealed class SystemDashboard : Grid
             Margin = new Thickness(0, 0, 0, 7), Children = { _cpuSort, _memorySort } };
         _cpuSort.Click += (_, _) => SortByMemory(false);
         _memorySort.Click += (_, _) => SortByMemory(true);
-        var scroll = new ScrollViewer { Content = _ranking, MaxHeight = 150,
+        var scroll = new ScrollViewer { Content = _ranking,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         System.Windows.Automation.AutomationProperties.SetName(scroll, "系统进程列表");
-        var right = new StackPanel { Children = { sort, scroll } };
-        SetColumn(right, 1);
-        Children.Add(left);
+        var processHeader = new DockPanel();
+        DockPanel.SetDock(sort, Dock.Right);
+        processHeader.Children.Add(sort);
+        processHeader.Children.Add(Heading("进程排行"));
+        DockPanel.SetDock(processHeader, Dock.Top);
+        var right = new DockPanel { Margin = new Thickness(12, 8, 12, 0), Children = { processHeader, scroll } };
+        Children.Add(readings);
         Children.Add(right);
+        SizeChanged += (_, e) =>
+        {
+            bool stacked = e.NewSize.Width < 590;
+            ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(42, GridUnitType.Star);
+            RowDefinitions[0].Height = stacked
+                ? new GridLength(Math.Clamp(e.NewSize.Height * .55, 0, 200))
+                : new GridLength(1, GridUnitType.Star);
+            RowDefinitions[1].Height = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            SetColumn(right, stacked ? 0 : 1);
+            SetRow(right, stacked ? 1 : 0);
+            readings.Margin = stacked ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 4, 0);
+            network.Columns = e.NewSize.Width < 440 ? 1 : 2;
+            _cores.Height = Math.Clamp(e.NewSize.Height * (stacked ? .14 : .22), 28, 76);
+            UpdateCoreBars(_latest?.Cores ?? []);
+        };
         SortByMemory(false);
     }
 
-    private static Border Badge(string text, Brush brush)
+    private static TextBlock Heading(string title)
     {
-        var letter = ExpandedTabs.Label(text, 10);
+        var heading = ExpandedTabs.Label(title, 16);
+        heading.FontWeight = FontWeights.SemiBold;
+        heading.Margin = new Thickness(0, 0, 0, 9);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        return heading;
+    }
+
+    private static Border Badge(string text, Brush brush, double size = 22)
+    {
+        var letter = ExpandedTabs.Label(text, 11);
         letter.Foreground = brush;
         letter.HorizontalAlignment = HorizontalAlignment.Center;
         letter.VerticalAlignment = VerticalAlignment.Center;
-        return new Border { Child = letter, Width = 19, Height = 19, CornerRadius = new CornerRadius(10),
+        return new Border { Child = letter, Width = size, Height = size, CornerRadius = new CornerRadius(size / 2),
             BorderThickness = new Thickness(1), BorderBrush = brush, VerticalAlignment = VerticalAlignment.Center };
     }
 
@@ -103,12 +136,7 @@ internal sealed class SystemDashboard : Grid
                 _cores.Children.Add(track);
             }
         }
-        for (int index = 0; index < cores.Count; index++)
-        {
-            var track = (Border)_cores.Children[index];
-            ((Border)track.Child).Height = Math.Max(2, _cores.Height * cores[index] / 100);
-            track.ToolTip = $"逻辑处理器 {index + 1} · {cores[index]:0.#}%";
-        }
+        UpdateCoreBars(cores);
         _memory.Text = metrics?.MemoryUsedBytes is { } used && metrics.MemoryTotalBytes is { } total
             ? $"{Bytes(used)} / {Bytes(total)}" : "内存 —";
         _memoryBar.Value = metrics?.Memory ?? 0;
@@ -116,6 +144,16 @@ internal sealed class SystemDashboard : Grid
         _upload.Text = $"↑ {Rate(metrics?.Upload)} · 本次 {Bytes(metrics?.UploadTotal)}";
         _battery.Text = metrics?.BatteryPercent is { } percent ? $"电脑电量 {percent}%{(metrics.Charging ? " · 充电中" : "")}" : "";
         RefreshRanking();
+    }
+
+    private void UpdateCoreBars(System.Collections.Generic.IReadOnlyList<double> cores)
+    {
+        for (int index = 0; index < cores.Count; index++)
+        {
+            var track = (Border)_cores.Children[index];
+            ((Border)track.Child).Height = Math.Clamp(_cores.Height * cores[index] / 100, 2, _cores.Height);
+            track.ToolTip = $"逻辑处理器 {index + 1} · {cores[index]:0.#}%";
+        }
     }
 
     private void SortByMemory(bool byMemory)
@@ -141,9 +179,9 @@ internal sealed class SystemDashboard : Grid
             var name = ExpandedTabs.Label(process.Name, 13);
             name.Margin = new Thickness(7, 0, 0, 0);
             name.VerticalAlignment = VerticalAlignment.Center;
-            var badge = Badge(string.IsNullOrWhiteSpace(process.Name) ? "?" : process.Name[..1].ToUpperInvariant(), _blue);
+            var badge = Badge(string.IsNullOrWhiteSpace(process.Name) ? "?" : process.Name[..1].ToUpperInvariant(), _blue, 21);
             DockPanel.SetDock(badge, Dock.Left);
-            _ranking.Children.Add(new DockPanel { Height = 25, ToolTip = process.Name, Children = { score, badge, name } });
+            _ranking.Children.Add(new DockPanel { Height = 30, ToolTip = process.Name, Children = { score, badge, name } });
         }
         if (_ranking.Children.Count == 0)
             _ranking.Children.Add(ExpandedTabs.Label("暂无进程读数", 12, IslandTheme.Muted));

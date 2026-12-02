@@ -50,6 +50,7 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
             warning = "无法读取已保存的历史";
         }
 
+        var fileThumbnails = new Dictionary<Guid, byte[]?>();
         var commands = Channel.CreateUnbounded<Command>(new UnboundedChannelOptions { SingleReader = true });
         int pendingObservation = 0;
         IntPtr OnMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -78,12 +79,27 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
                         cancellationToken.ThrowIfCancellationRequested();
                         return commands.Writer.WriteAsync(new Command(operation, id), token);
                     });
-                var previews = entries.OrderByDescending(entry => entry.Pinned)
-                    .Select(entry => new ClipboardPreview(Describe(entry.Payload), entry.Pinned,
-                        Action("复制", Operation.Copy, entry.Id),
+                var active = entries.Select(entry => entry.Id).ToHashSet();
+                foreach (var id in fileThumbnails.Keys.Where(id => !active.Contains(id)).ToArray())
+                    fileThumbnails.Remove(id);
+                var previews = entries.OrderByDescending(entry => entry.Pinned).Select(entry =>
+                {
+                    var payload = entry.Payload;
+                    byte[]? image = payload.Png;
+                    bool imageFile = false;
+                    string description = Describe(payload);
+                    if (ClipboardSettings.Options.Images && payload.Files is { Length: 1 } files
+                        && ClipboardFormats.IsImageFile(files[0]))
+                    {
+                        if (!fileThumbnails.TryGetValue(entry.Id, out image))
+                            fileThumbnails[entry.Id] = image = ClipboardFormats.TryReadFileThumbnail(files[0]);
+                        imageFile = true;
+                        description = $"图片文件 · {Preview(Path.GetFileName(files[0]))}";
+                    }
+                    return new ClipboardPreview(description, entry.Pinned, Action("复制", Operation.Copy, entry.Id),
                         Action(entry.Pinned ? "取消固定" : "固定", Operation.TogglePin, entry.Id),
-                        entry.Payload.Kind, entry.Payload.Png ?? [], entry.Id, entry.AddedAt))
-                    .ToArray();
+                        payload.Kind, image ?? [], entry.Id, entry.AddedAt, SearchText(payload), imageFile);
+                }).ToArray();
                 await publisher.PublishAsync(new IslandEvent(Id, IslandEventType.Clipboard, warning ?? "剪贴板",
                     clipboard: new ClipboardSnapshot(previews, Action("清空历史和系统剪贴板", Operation.Clear))),
                     cancellationToken);
@@ -241,6 +257,13 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
         ClipboardKind.Files => $"{data.Files!.Length} 个文件或文件夹",
         _ when data.Text.Length > 0 => Preview(data.Text),
         _ => "富文本"
+    };
+
+    private static string? SearchText(ClipboardFormats.Payload payload) => payload.Kind switch
+    {
+        ClipboardKind.Files => string.Join("\n", payload.Files!.Select(Path.GetFileName)),
+        ClipboardKind.Text when !Sensitive().IsMatch(payload.Text) => payload.Text,
+        _ => null
     };
 
     internal static string Preview(string text)
