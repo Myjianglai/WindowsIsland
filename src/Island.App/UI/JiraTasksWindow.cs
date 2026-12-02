@@ -69,6 +69,7 @@ internal sealed class JiraTasksView : DockPanel
     private readonly TextBlock _totals = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) };
     private CancellationTokenSource? _totalsRequest;
     private readonly Button _search = Button("查询", primary: true);
+    private readonly Button _refresh = Button("刷新");
     private readonly Button _reset = Button("重置筛选");
     private readonly Button _previous = Button("上一页");
     private readonly Button _next = Button("下一页");
@@ -118,6 +119,7 @@ internal sealed class JiraTasksView : DockPanel
         Margin = new Thickness(embedded ? 0 : 20);
         var heading = new TextBlock { Text = "Jira 任务列表", FontSize = embedded ? 18 : 24,
             FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
         var headingRow = new DockPanel { Margin = new Thickness(0, 0, 0, embedded ? 5 : 14) };
         SetDock(headingRow, Dock.Top);
         Children.Add(headingRow);
@@ -155,6 +157,10 @@ internal sealed class JiraTasksView : DockPanel
             Margin = new Thickness(0, 0, 0, 12), Child = new StackPanel { Children = { filterArea, filterActions } } };
         filters.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
         DockPanel.SetDock(filters, Dock.Top);
+        _refresh.ToolTip = "按当前筛选条件重新查询";
+        var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { _refresh } };
+        SetDock(quick, Dock.Right);
+        headingRow.Children.Add(quick);
         if (embedded)
         {
             filters.Visibility = Visibility.Collapsed;
@@ -167,9 +173,8 @@ internal sealed class JiraTasksView : DockPanel
                 filterToggle.Content = show ? "收起筛选" : "筛选";
             };
             standalone.Click += (_, _) => openStandalone?.Invoke();
-            var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { filterToggle, standalone } };
-            SetDock(quick, Dock.Right);
-            headingRow.Children.Add(quick);
+            quick.Children.Add(filterToggle);
+            quick.Children.Add(standalone);
             PreviewMouseDown += (_, _) =>
             {
                 if (HoldsKeyboard) return;
@@ -205,6 +210,7 @@ internal sealed class JiraTasksView : DockPanel
             if (!_resetting) await LoadVersions();
         };
         _search.Click += async (_, _) => await Search();
+        _refresh.Click += async (_, _) => await Search();
         _reset.Click += async (_, _) =>
         {
             _resetting = true;
@@ -563,7 +569,7 @@ internal sealed class JiraTasksView : DockPanel
 
     private void UpdateButtons()
     {
-        _search.IsEnabled = _reset.IsEnabled = !_busy;
+        _search.IsEnabled = _refresh.IsEnabled = _reset.IsEnabled = !_busy;
         _previous.IsEnabled = !_busy && _startAt > 0;
         _next.IsEnabled = !_busy && _startAt + PageSize < _total;
         _openIssue.IsEnabled = _grid.SelectedItem is JiraTaskRow;
@@ -605,19 +611,28 @@ internal sealed class JiraTasksView : DockPanel
         _grid.SetResourceReference(DataGrid.BorderBrushProperty, IslandTheme.Edge);
         _grid.SetResourceReference(DataGrid.HorizontalGridLinesBrushProperty, IslandTheme.Edge);
         _grid.SetResourceReference(DataGrid.RowBackgroundProperty, IslandTheme.BackgroundColor);
-        _grid.SetResourceReference(DataGrid.AlternatingRowBackgroundProperty, IslandTheme.BackgroundColor);
+        _grid.SetResourceReference(DataGrid.AlternatingRowBackgroundProperty, IslandTheme.MessagePanel);
         _grid.Resources[typeof(ScrollBar)] = Resources["IslandBidirectionalScrollBar"];
         ScrollViewer.SetHorizontalScrollBarVisibility(_grid, ScrollBarVisibility.Auto);
         ScrollViewer.SetVerticalScrollBarVisibility(_grid, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(_grid, "Jira 任务单表格");
         var header = new Style(typeof(DataGridColumnHeader));
-        header.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(IslandTheme.BackgroundColor)));
+        header.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(IslandTheme.Tile)));
         header.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension(IslandTheme.Edge)));
         header.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0, 0, 0, 1)));
         header.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
         header.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(7, 5, 7, 5)));
+        header.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
         _grid.ColumnHeaderStyle = header;
+        var cellStyle = new Style(typeof(DataGridCell));
+        var selected = new Trigger { Property = DataGridCell.IsSelectedProperty, Value = true };
+        selected.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(IslandTheme.Edge)));
+        selected.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension(IslandTheme.Edge)));
+        selected.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
+        cellStyle.Triggers.Add(selected);
+        _grid.CellStyle = cellStyle;
         var cells = new Style(typeof(TextBlock));
+        cells.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
         cells.Setters.Add(new Setter(TextBlock.MarginProperty, new Thickness(7, 0, 7, 0)));
         cells.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center));
         cells.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
@@ -643,10 +658,20 @@ internal sealed class JiraTasksView : DockPanel
             AddColumn(field.Name, $"Extra[{field.Id}]", 150, field.ColumnDefaultValue);
         if (_grid.Columns.Count == 0) _grid.FrozenColumnCount = 0;
 
-        void AddColumn(string title, string member, double width, string? fallback) =>
-            _grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = new Binding(member)
-                { Converter = string.IsNullOrWhiteSpace(fallback) ? null : new EmptyCellFallback(fallback) },
-                Width = new DataGridLength(width), ElementStyle = cells });
+        void AddColumn(string title, string member, double width, string? fallback)
+        {
+            var binding = new Binding(member) { Converter = string.IsNullOrWhiteSpace(fallback) ? null : new EmptyCellFallback(fallback) };
+            if (member == nameof(JiraTaskRow.Status))
+            {
+                var status = new FrameworkElementFactory(typeof(ContentControl));
+                status.SetBinding(ContentControl.ContentProperty, binding);
+                status.SetValue(ContentControl.ContentTemplateProperty, Resources["JiraTaskStatusCell"]);
+                _grid.Columns.Add(new DataGridTemplateColumn { Header = title, Width = new DataGridLength(width),
+                    CellTemplate = new DataTemplate { VisualTree = status } });
+                return;
+            }
+            _grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = new DataGridLength(width), ElementStyle = cells });
+        }
     }
 
     private sealed class EmptyCellFallback(string fallback) : IValueConverter

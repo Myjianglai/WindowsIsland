@@ -16,8 +16,11 @@ internal sealed class CalendarAgenda : Grid
     private TextBox? _input;
     public bool IsEditing => _input is not null;
     public event Action<bool>? EditingChanged;
+    public event Action<DateTime>? DaySelected;
     private readonly Action _settings;
     private readonly Func<DateTime, TodoItem[]> _todos;
+    private readonly Func<DateTime, bool> _hasTodo;
+    private readonly Func<TodoItem, DateTime, FrameworkElement> _todoRow;
     private DateTime _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private DateTime? _selected;
     private bool? _week;
@@ -25,10 +28,13 @@ internal sealed class CalendarAgenda : Grid
     private AgendaEvent[] _reminders = [];
     private DateTime _nextEvaluation;
 
-    public CalendarAgenda(Func<DateTime, TodoItem[]> todos, Func<DateTime, string, bool> newTodo, Action settings)
+    public CalendarAgenda(Func<DateTime, TodoItem[]> todos, Func<DateTime, bool> hasTodo,
+        Func<DateTime, string, bool> newTodo, Func<TodoItem, DateTime, FrameworkElement> todoRow, Action settings)
     {
         _todos = todos;
+        _hasTodo = hasTodo;
         _newTodo = newTodo;
+        _todoRow = todoRow;
         _settings = settings;
         CalendarStore.Changed += InvalidateAgenda;
         Loaded += (_, _) => Render();
@@ -39,6 +45,13 @@ internal sealed class CalendarAgenda : Grid
     {
         _nextEvaluation = DateTime.MinValue;
         if (IsLoaded && !IsEditing) Render();
+    }
+
+    internal void ShowTodoDay(DateTime day)
+    {
+        _selected = day.Date;
+        _month = new(day.Year, day.Month, 1);
+        Render();
     }
 
     public void CancelEdit()
@@ -164,7 +177,9 @@ internal sealed class CalendarAgenda : Grid
                     ((holiday.End.Date - holiday.Start.Date).Days > 1 ? $" · 共 {(holiday.End.Date - holiday.Start.Date).Days} 天" : "");
             list.Children.Add(ExpandedTabs.Label(summary, 12, IslandTheme.CalendarMuted));
             var visible = events.Where(item => item.Start < day.AddDays(1) && (item.Start >= day || item.End > day)).ToArray();
-            if (visible.Length == 0)
+            var todos = _todos(day);
+            var displayedTodos = new System.Collections.Generic.HashSet<Guid>();
+            if (visible.Length == 0 && todos.Length == 0)
             {
                 var empty = ExpandedTabs.Label("没有日程", 13, IslandTheme.CalendarMuted);
                 empty.Margin = new Thickness(0, 7, 0, 4);
@@ -174,6 +189,12 @@ internal sealed class CalendarAgenda : Grid
             int allDay = 0;
             foreach (var item in visible)
             {
+                if (Guid.TryParse(item.Key, out var id) && todos.FirstOrDefault(todo => todo.Id == id) is { } todo)
+                {
+                    list.Children.Add(_todoRow(todo, day));
+                    displayedTodos.Add(id);
+                    continue;
+                }
                 var title = ExpandedTabs.Label((item.AllDay ? "全天" : item.Start.ToString("HH:mm")) + "  " + item.Title, 13);
                 title.TextWrapping = TextWrapping.Wrap;
                 title.Margin = new Thickness(0, 4, 0, 2);
@@ -193,6 +214,8 @@ internal sealed class CalendarAgenda : Grid
                 more.SetResourceReference(Control.ForegroundProperty, IslandTheme.Muted);
                 list.Children.Add(more);
             }
+            foreach (var todo in todos.Where(todo => !displayedTodos.Contains(todo.Id)))
+                list.Children.Add(_todoRow(todo, day));
             if (ActivityPanel.Options.Todo)
             {
                 var slot = new ContentControl { Margin = new Thickness(3, 3, 0, 9), HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -214,7 +237,7 @@ internal sealed class CalendarAgenda : Grid
             monthHead.Children.Add(nav);
         }
         var monthLabel = Button(_month.ToString("yyyy年M月"), "返回今天",
-            () => { _month = new(DateTime.Today.Year, DateTime.Today.Month, 1); _selected = null; Render(); }, flat: true);
+            () => { _month = new(DateTime.Today.Year, DateTime.Today.Month, 1); _selected = null; Render(); DaySelected?.Invoke(DateTime.Today); }, flat: true);
         monthLabel.HorizontalAlignment = HorizontalAlignment.Left;
         monthLabel.FontWeight = FontWeights.SemiBold;
         monthHead.Children.Add(monthLabel);
@@ -238,13 +261,17 @@ internal sealed class CalendarAgenda : Grid
             var festival = monthEvents.FirstOrDefault(item => item.AllDay && item.Start.Date == day)?.Title ?? CalendarStore.DayLabel(day);
             var subtitle = Centered(festival, 12, festival == CalendarStore.DayLabel(day, lunarOnly: true) ? IslandTheme.CalendarMuted : IslandTheme.CalendarAccent);
             subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
-            var cell = Button("", day.ToString("yyyy-MM-dd"), () =>
+            bool hasTodo = _hasTodo(day);
+            string dateLabel = hasTodo ? $"{day:yyyy-MM-dd} · 有待办" : day.ToString("yyyy-MM-dd");
+            var cell = Button("", dateLabel, () =>
             {
-                _selected = day;
-                _month = new(day.Year, day.Month, 1);
-                Render();
+                ShowTodoDay(day);
+                DaySelected?.Invoke(day);
             });
-            cell.Content = new StackPanel { Children = { dayNumber, subtitle } };
+            var dayHeader = new Grid { Children = { dayNumber } };
+            if (hasTodo) dayHeader.Children.Add(TodoView.TodoDateMarker(chosen));
+            System.Windows.Automation.AutomationProperties.SetName(cell, dateLabel);
+            cell.Content = new StackPanel { Children = { dayHeader, subtitle } };
             cell.Padding = new Thickness(2);
             cell.Margin = new Thickness(2);
             cell.HorizontalContentAlignment = HorizontalAlignment.Stretch;

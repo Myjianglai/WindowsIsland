@@ -10,7 +10,8 @@ namespace Island.App.Persistence;
 
 internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder, int Weekly,
     DateTimeOffset? CompletedAt = null, DateTimeOffset? RemindedAt = null, string? Url = null,
-    DateTimeOffset? StartedAt = null, DateTimeOffset? EndedAt = null, DateOnly? PlannedDay = null)
+    DateTimeOffset? StartedAt = null, DateTimeOffset? EndedAt = null, DateOnly? PlannedDay = null,
+    string? Priority = null, string? Color = null)
 {
     public int? DurationMinutes => StartedAt is { } started && EndedAt is { } ended
         ? Math.Max(0, (int)Math.Round((ended - started).TotalMinutes, MidpointRounding.AwayFromZero))

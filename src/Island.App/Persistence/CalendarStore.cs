@@ -22,7 +22,10 @@ internal sealed record AgendaEvent(string Key, string Title, DateTime Start, Dat
 internal static class CalendarStore
 {
     private const int MaxBytes = 4 * 1024 * 1024;
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
+    private static readonly HttpClient Http = new(new HttpClientHandler
+    {
+        AutomaticDecompression = System.Net.DecompressionMethods.All
+    }) { Timeout = TimeSpan.FromSeconds(12) };
     private static readonly Dictionary<Guid, string> Cache = new();
     private static readonly HashSet<string> Reminded = new();
     private static Task? _refresh;

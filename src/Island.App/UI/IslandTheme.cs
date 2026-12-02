@@ -52,6 +52,8 @@ internal static class IslandTheme
         resources["JiraPrimaryBlue"] = Brush(skin == IslandSkin.Dark ? "#39748B" : "#246582");
         resources["JiraPositiveText"] = Brush(skin == IslandSkin.Dark ? "#9ADBC2" : "#25674F");
         resources["JiraPositiveFill"] = Brush(skin == IslandSkin.Dark ? "#293733" : "#DCEFE5");
+        resources["JiraInProgressText"] = Brush(skin == IslandSkin.Dark ? "#F7D580" : "#754C0E");
+        resources["JiraInProgressFill"] = Brush(skin == IslandSkin.Dark ? "#42371F" : "#FAECCB");
         resources["JiraRequiredText"] = Brush(skin == IslandSkin.Dark ? "#FF8191" : "#A83249");
         if (preferences.Material != IslandMaterial.Solid)
         {

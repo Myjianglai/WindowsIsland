@@ -131,8 +131,11 @@ internal sealed class ExpandedTabs : DockPanel
         _dashboard = new IslandHome(() => OpenHomeTile(IslandPage.Todo), () => OpenHomeTile(IslandPage.Overview),
             () => OpenHomeTile(IslandPage.Devices));
         _calendar = new CalendarAgenda(day => ActivityPanel.Options.Todo ? _todo.ItemsOn(day) : [],
-            _todo.AddCalendarTodo, openCalendarSettings ?? openSettings);
+            day => ActivityPanel.Options.Todo && _todo.HasScheduledTodo(day),
+            _todo.AddCalendarTodo, _todo.BuildCalendarTodoRow, openCalendarSettings ?? openSettings);
         _todo.ItemsChanged += _calendar.InvalidateAgenda;
+        _todo.DaySelected += _calendar.ShowTodoDay;
+        _calendar.DaySelected += _todo.ShowDay;
         Margin = new Thickness(14, 9, 14, 10);
         var gripMark = new Border
         {

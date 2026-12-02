@@ -45,6 +45,7 @@ internal sealed class TodoView : Grid
     private readonly StackPanel _navigation = new() { Orientation = Orientation.Horizontal };
     public event Action<bool>? EditingChanged;
     public event Action? ItemsChanged;
+    public event Action<DateTime>? DaySelected;
     public bool IsEditing { get; private set; }
     public bool HoldsKeyboard => IsEditing && (_editorSurface is null || _editorHasFocus);
 
@@ -291,7 +292,128 @@ internal sealed class TodoView : Grid
         return new JiraTodoResult(saved, false, saved ? day : null);
     }
 
-    internal TodoItem[] ItemsOn(DateTime date)
+    internal TodoItem[] ItemsOn(DateTime date) => ItemsOn(date, includeCarry: true);
+
+    internal bool HasScheduledTodo(DateTime date) => ItemsOn(date, includeCarry: false).Length != 0;
+
+    internal bool SetTodoCompleted(Guid id, bool completed)
+    {
+        var item = _store.Items.FirstOrDefault(candidate => candidate.Id == id);
+        return item is not null && Replace(item with { CompletedAt = completed ? DateTimeOffset.Now : null });
+    }
+
+    internal FrameworkElement BuildCalendarTodoRow(TodoItem item, DateTime date)
+    {
+        bool done = item.IsDone(new DateTimeOffset(date));
+        bool timing = item.StartedAt is not null && item.EndedAt is null;
+        var dock = new DockPanel { LastChildFill = true };
+        var row = new Border { Child = dock, CornerRadius = new CornerRadius(8), Padding = new Thickness(4, 2, 4, 2),
+            Margin = new Thickness(0, 2, 0, 2), BorderThickness = new Thickness(1) };
+        row.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+        row.SetResourceReference(Border.BackgroundProperty, IslandTheme.BackgroundColor);
+
+        var check = ExpandedTabs.MakeFlatButton("");
+        check.Padding = new Thickness(2);
+        check.Margin = new Thickness(0, 0, 5, 0);
+        check.ToolTip = done ? "取消完成" : "标记完成";
+        System.Windows.Automation.AutomationProperties.SetName(check, check.ToolTip.ToString());
+        var circle = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
+        circle.SetResourceReference(Border.BorderBrushProperty, done ? "AccountGreen" : IslandTheme.Muted);
+        if (done)
+        {
+            circle.SetResourceReference(Border.BackgroundProperty, "AccountGreen");
+            circle.Child = new TextBlock { Text = "✓", FontSize = 11, Foreground = Brushes.Black,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        }
+        check.Content = circle;
+        check.Click += (_, _) => SetTodoCompleted(item.Id, !done);
+        DockPanel.SetDock(check, Dock.Left);
+        dock.Children.Add(check);
+
+        Button ActionButton(string glyph, string name, Action<Button> action)
+        {
+            var button = ExpandedTabs.MakeFlatButton("");
+            button.Content = Glyph(glyph);
+            button.Padding = new Thickness(5, 3, 5, 3);
+            button.ToolTip = name;
+            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            button.Click += (_, _) => action(button);
+            DockPanel.SetDock(button, Dock.Right);
+            dock.Children.Add(button);
+            return button;
+        }
+
+        void Update(Func<TodoItem, TodoItem> change)
+        {
+            if (_store.Items.FirstOrDefault(candidate => candidate.Id == item.Id) is { } current) Replace(change(current));
+        }
+
+        ActionButton("\uE74D", "删除待办", _ => Commit(_store.Items.Where(candidate => candidate.Id != item.Id).ToArray()));
+        if (TryHttpUrl(item.Url, out var link)) ActionButton("\uE8A7", "打开待办链接", _ => OpenUrl(link));
+        if (!done || timing)
+            ActionButton(timing ? "\uE71A" : "\uE768", timing ? "结束计时" : "开始计时", _ => Update(current => timing
+                ? current with { EndedAt = DateTimeOffset.Now } : current with { StartedAt = DateTimeOffset.Now, EndedAt = null }));
+        var flag = ActionButton("\uE7C1", "标记待办", button =>
+        {
+            var menu = new ContextMenu { PlacementTarget = button };
+            void Add(string text, Action change, bool selected = false)
+            {
+                var entry = new MenuItem { Header = text, IsCheckable = selected, IsChecked = selected };
+                entry.Click += (_, _) => change();
+                menu.Items.Add(entry);
+            }
+            var picker = new DatePicker { SelectedDate = item.PlannedDay?.ToDateTime(TimeOnly.MinValue) ?? date, MinWidth = 145 };
+            picker.SelectedDateChanged += (_, _) =>
+            {
+                if (picker.SelectedDate is not { } day) return;
+                menu.IsOpen = false;
+                Update(current => current with { PlannedDay = DateOnly.FromDateTime(day) });
+            };
+            menu.Items.Add(new MenuItem { Header = new StackPanel { Children = { new TextBlock { Text = "计划日期" }, picker } },
+                StaysOpenOnClick = true });
+            menu.Items.Add(new Separator());
+            foreach (string priority in new[] { "高优先级", "中优先级", "低优先级" })
+                Add(priority, () => Update(current => current with { Priority = priority }), item.Priority == priority);
+            Add("清除优先级", () => Update(current => current with { Priority = null }));
+            menu.Items.Add(new Separator());
+            foreach (var tag in CalendarTodoColors)
+                Add(tag.Key, () => Update(current => current with { Color = tag.Key }), item.Color == tag.Key);
+            Add("清除颜色", () => Update(current => current with { Color = null }));
+            button.ContextMenu = menu;
+            menu.IsOpen = true;
+        });
+        if (item.Priority is { } priorityLabel)
+        {
+            flag.ToolTip = priorityLabel;
+            flag.Foreground = priorityLabel == "高优先级" ? SettingsRows.Brush("#F36575")
+                : priorityLabel == "中优先级" ? SettingsRows.Brush("#E9C858") : SettingsRows.Muted;
+        }
+
+        var title = ExpandedTabs.Label(item.DurationMinutes is { } duration ? $"{item.Title} · {duration} 分钟" : item.Title,
+            13, done ? IslandTheme.Muted : IslandTheme.Ink);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.ToolTip = item.Title;
+        if (done) title.TextDecorations = TextDecorations.Strikethrough;
+        ApplyTodoColor(title, item, done);
+        dock.Children.Add(title);
+        return row;
+    }
+
+    private static readonly Dictionary<string, string> CalendarTodoColors = new()
+    {
+        ["红色"] = "#F36575", ["橙色"] = "#FFA75F", ["黄色"] = "#E9C858", ["绿色"] = "#60C989",
+        ["蓝色"] = "#65AFF1", ["紫色"] = "#BBA0F5"
+    };
+
+    private static void ApplyTodoColor(TextBlock label, TodoItem item, bool done)
+    {
+        if (!done && item.Color is { } color && CalendarTodoColors.TryGetValue(color, out var brush))
+            label.Foreground = SettingsRows.Brush(brush);
+        if (item.Priority is { } priority) label.ToolTip = $"{item.Title} · {priority}";
+    }
+
+    private TodoItem[] ItemsOn(DateTime date, bool includeCarry)
     {
         var now = new DateTimeOffset(date);
         var day = DateOnly.FromDateTime(date);
@@ -299,7 +421,7 @@ internal sealed class TodoView : Grid
         {
             if (item.Weekly != 0) return item.VisibleToday(now) && item.Reminder?.LocalDateTime.Date <= date;
             var planned = item.PlannedDay ?? DateOnly.FromDateTime(item.Reminder?.LocalDateTime ?? _today);
-            return planned == day || (ActivityPanel.Options.CarryTodo && date == _today && planned < day && !item.IsDone(now));
+            return planned == day || (includeCarry && ActivityPanel.Options.CarryTodo && date == _today && planned < day && !item.IsDone(now));
         }).ToArray();
     }
 
@@ -322,7 +444,7 @@ internal sealed class TodoView : Grid
                 var check = ExpandedTabs.MakeFlatButton(done ? "✓" : "○");
                 check.ToolTip = done ? "取消完成" : "标记完成";
                 check.SetResourceReference(Control.ForegroundProperty, done ? "AccountGreen" : IslandTheme.Muted);
-                check.Click += (_, _) => Replace(item with { CompletedAt = done ? null : DateTimeOffset.Now });
+                check.Click += (_, _) => SetTodoCompleted(item.Id, !done);
                 DockPanel.SetDock(check, Dock.Left);
                 var remove = ExpandedTabs.MakeFlatButton("");
                 remove.Content = Glyph("\uE74D");
@@ -358,6 +480,7 @@ internal sealed class TodoView : Grid
                 body.HorizontalContentAlignment = HorizontalAlignment.Left;
                 var label = ExpandedTabs.Label(titleText, 13, done ? IslandTheme.Muted : IslandTheme.Ink);
                 if (done) label.TextDecorations = TextDecorations.Strikethrough;
+                ApplyTodoColor(label, item, done);
                 body.Content = label;
                 body.ToolTip = $"{item.Title}\n{timerDetails}";
                 body.Click += (_, _) => OpenEditor(item, reminder: false);
@@ -535,7 +658,7 @@ internal sealed class TodoView : Grid
             }
             var row = new TodoItem(item?.Id ?? Guid.NewGuid(), title, alert, mask, item?.CompletedAt,
                 item is not null && item.Reminder == alert && item.Weekly == mask ? item.RemindedAt : null, address,
-                item?.StartedAt, item?.EndedAt, item?.PlannedDay ?? DateOnly.FromDateTime(_day));
+                item?.StartedAt, item?.EndedAt, item?.PlannedDay ?? DateOnly.FromDateTime(_day), item?.Priority, item?.Color);
             if (Replace(row))
             {
                 CancelEditing();
@@ -660,11 +783,31 @@ internal sealed class TodoView : Grid
                 number.Foreground = Brushes.Black;
                 button.SetResourceReference(Control.BackgroundProperty, IslandTheme.Accent);
             }
-            button.Content = number;
+            if (HasScheduledTodo(date))
+            {
+                var dateLabel = $"{date:yyyy-MM-dd} · 有待办";
+                button.ToolTip = dateLabel;
+                System.Windows.Automation.AutomationProperties.SetName(button, dateLabel);
+                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                button.Content = new Grid { Children = { number, TodoDateMarker(date == _day) } };
+            }
+            else button.Content = number;
             grid.Children.Add(button);
         }
         month.Children.Add(grid);
         return month;
+    }
+
+    internal static FrameworkElement TodoDateMarker(bool selected)
+    {
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 5, Height = 5, Margin = new Thickness(0, 0, 2, 0),
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false
+        };
+        if (selected) dot.Fill = SettingsRows.Brush("#164739");
+        else dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, IslandTheme.CalendarAccent);
+        return dot;
     }
 
     private void OpenDatePicker(Button anchor)
@@ -750,6 +893,12 @@ internal sealed class TodoView : Grid
     }
 
     private void SelectDay(DateTime date)
+    {
+        ShowDay(date);
+        DaySelected?.Invoke(date.Date);
+    }
+
+    internal void ShowDay(DateTime date)
     {
         _day = date.Date;
         _month = new DateTime(date.Year, date.Month, 1);
