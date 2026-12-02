@@ -28,7 +28,7 @@ internal sealed class IslandWindow : Window
     private const double StripThickness = 5;
     private const double BaseWidth = 454;
     private const double BaseHeight = 424;
-    private const double PanelHeight = 290;
+    private static readonly Size PreferredExpandedSize = new(IslandHome.BoardWidth + 30, 445);
     private readonly Border _surface;
     private readonly Grid _host;
     private readonly Path _wings = new() { IsHitTestVisible = false };
@@ -192,7 +192,7 @@ internal sealed class IslandWindow : Window
             _webKeyboard = false;
             SetTodoKeyboardFocus(false);
         };
-        _tabs.ExpandedLayoutChanged += () =>
+        _tabs.ExpandedPresentationChanged += () =>
         {
             if (_selectingOpeningPage) return;
             Dispatcher.BeginInvoke(new Action(() =>
@@ -470,14 +470,14 @@ internal sealed class IslandWindow : Window
             finally { _selectingOpeningPage = false; }
         }
         bool returnToTaskbar = visualState == IslandState.Compact && (previousState != IslandState.Compact || completed is not null);
-        double panelWidth = ExpandedWidth();
-        double panelHeight = visualState == IslandState.Expanded
-            ? _tabs.IsWebPage ? ExpandedWebHeight() : _tabs.IsCalendarPage ? 424 : _tabs.UsesHomeSize || _tabs.IsMessagesPage ? 390 : _tabs.IsTodoPage ? PanelHeight + 65 : PanelHeight
-            : PanelHeight;
+        var panelSize = ExpandedSize();
+        double panelWidth = panelSize.Width;
+        double panelHeight = panelSize.Height;
         if (visualState == IslandState.Expanded)
         {
-            Height = Math.Max(BaseHeight, panelHeight + 24) * _preferences.Scale / 100d;
-            Width = (ExpandedWidth(980) + 24) * _preferences.Scale / 100d;
+            double scale = _preferences.Scale / 100d;
+            Height = (panelHeight + 24) * scale;
+            Width = (panelWidth + 24) * scale;
         }
         PlaceDock(visualState == IslandState.Compact && !returnToTaskbar);
         if (visualState != IslandState.Compact || _inTaskbar || _preferences.AlwaysOnTop)
@@ -1186,26 +1186,15 @@ internal sealed class IslandWindow : Window
     private Forms.Screen? DockScreen() => Forms.Screen.AllScreens.FirstOrDefault(candidate => candidate.DeviceName == _preferences.Monitor)
         ?? Forms.Screen.PrimaryScreen;
 
-    private double ExpandedWidth(double? preferred = null)
+    private Size ExpandedSize()
     {
-        double target = preferred ?? _tabs.PreferredWidth;
-        if (DockScreen() is not { } screen) return target;
+        if (DockScreen() is not { } screen) return PreferredExpandedSize;
         var work = screen.WorkingArea;
         double dpi = GetTargetDpi(new System.Drawing.Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
-        double available = work.Width * 9600d / (dpi * _preferences.Scale);
-        if (preferred is null && _tabs.UsesHomeSize) return Math.Max(1, Math.Min(target, available - 28));
-        return FitExpandedWidth(target, available);
-    }
-
-    private static double FitExpandedWidth(double preferred, double available) =>
-        Math.Max(1, Math.Min(preferred + Math.Clamp((available - 1280) * .055, -60, 65), available - 28));
-
-    private double ExpandedWebHeight()
-    {
-        if (DockScreen() is not { } screen) return 445;
-        var work = screen.WorkingArea;
-        double dpi = GetTargetDpi(new System.Drawing.Point(work.Left + work.Width / 2, work.Top + work.Height / 2));
-        return Math.Clamp(work.Height * 9600d / (dpi * _preferences.Scale) - 30, 200, 445);
+        double pixelToLayout = 9600d / (dpi * _preferences.Scale);
+        return new Size(
+            Math.Max(1, Math.Min(PreferredExpandedSize.Width, work.Width * pixelToLayout - 28)),
+            Math.Max(1, Math.Min(PreferredExpandedSize.Height, work.Height * pixelToLayout - 30)));
     }
 
     private void PlaceDock(bool compact)

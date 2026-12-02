@@ -62,14 +62,7 @@ internal sealed class IslandHome : Viewbox
         note.HorizontalContentAlignment = HorizontalAlignment.Left;
         _habits.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         _habits.FontWeight = FontWeights.Normal;
-        var text = Stack(_todo, _habits);
-        text.VerticalAlignment = VerticalAlignment.Center;
-        note.Content = new DockPanel { Children =
-        {
-            new Image { Width = 66, Height = 50, Margin = new Thickness(0, 0, 8, 0),
-                Source = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Island;component/Assets/home-jellyfish.png")) },
-            text
-        } };
+        note.Content = Stack(_todo, _habits);
         System.Windows.Automation.AutomationProperties.SetName(note, "打开今日待办");
         note.Click += (_, _) => openTodo();
         DockPanel.SetDock(note, Dock.Bottom);
