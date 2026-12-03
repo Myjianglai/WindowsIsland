@@ -42,17 +42,57 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
         if (to is DateTime end) conditions.Add($"{field} <= {Quote(end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))}");
     }
 
-    private static string Quote(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    internal static string Quote(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 }
 
 internal sealed record JiraTaskPage(JiraTaskRow[] Tasks, int Total);
 internal sealed record JiraTaskTotals(decimal Development, decimal Design);
+internal sealed record JiraMonthlyHoursRow(string Key, string Summary, string Type, string Status, JiraStatusTone StatusTone,
+    decimal? Development, decimal? Design)
+{
+    public decimal Total => (Development ?? 0) + (Design ?? 0);
+}
+
+internal enum JiraStatusTone { Neutral, InProgress, Complete }
+
+internal static class JiraStatusColors
+{
+    public static JiraStatusTone Resolve(string name, string category)
+    {
+        name = name.Trim();
+        // Jira marks several completed phases as in progress, and 等待验收 as done.
+        if (name is "开始" or "开启" or "无法重现" or "任务搁置" or "暂缓设计"
+            || name.StartsWith("待", StringComparison.Ordinal) || name.StartsWith("等待", StringComparison.Ordinal)
+            || name.Contains("搁置", StringComparison.Ordinal) || name.Contains("暂缓", StringComparison.Ordinal)
+            || name.Contains("驳回", StringComparison.Ordinal) || name.EndsWith("不通过", StringComparison.Ordinal)
+            || name == "重新打开" || name.Equals("To Do", StringComparison.OrdinalIgnoreCase))
+            return JiraStatusTone.Neutral;
+
+        if (name is "关闭" or "已解决" or "已验收" or "无需发版" or "完成发版"
+            || name.EndsWith("完成", StringComparison.Ordinal) || name.EndsWith("通过", StringComparison.Ordinal)
+            || name.EndsWith("已审核", StringComparison.Ordinal) || name.EndsWith("已审批", StringComparison.Ordinal)
+            || name.Equals("Done", StringComparison.OrdinalIgnoreCase))
+            return JiraStatusTone.Complete;
+
+        if (name is "产品分析" or "代码审查" || name.EndsWith("中", StringComparison.Ordinal)
+            || name.Equals("In Review", StringComparison.OrdinalIgnoreCase))
+            return JiraStatusTone.InProgress;
+
+        return category switch
+        {
+            "done" => JiraStatusTone.Complete,
+            "indeterminate" => JiraStatusTone.InProgress,
+            _ => JiraStatusTone.Neutral
+        };
+    }
+}
 
 internal sealed record JiraTaskRow(string Key, string Summary, string Status, string Project, string Type,
     string PlannedDesign, string ActualDesign, string PlannedDevelopment, string ActualDevelopment,
     string Assignee, string Developer, string Tester, string Versions, string DesignDate, string DevelopmentDate,
     string Designer, string PlannedTest, string ActualTest)
 {
+    public JiraStatusTone StatusTone { get; init; }
     public Dictionary<string, string> Extra { get; init; } = [];
     public const string SearchFields = "summary,status,project,issuetype,assignee,fixVersions," +
         "customfield_10300,customfield_10301,customfield_10110,customfield_10106,customfield_10108,customfield_10109," +
@@ -72,6 +112,7 @@ internal sealed record JiraTaskRow(string Key, string Summary, string Status, st
             Value("customfield_10302"), Value("customfield_10205"), User("customfield_10202"),
             Value("customfield_10200"), Value("customfield_10107"))
         {
+            StatusTone = JiraStatusColors.Resolve(Name("status"), JiraClient.Text(f?["status"]?["statusCategory"]?["key"])),
             Extra = f is JsonObject fields ? fields.ToDictionary(x => x.Key, x => Format(x.Value)) : []
         };
     }

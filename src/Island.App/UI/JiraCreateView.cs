@@ -18,7 +18,8 @@ namespace Island.App.UI;
 
 internal sealed class JiraCreateView : DockPanel
 {
-    private readonly JiraChoiceBox _type = Choices("开发", "Sub-开发");
+    internal static readonly string[] IssueTypes = ["开发", "Sub-开发", "Bug"];
+    private readonly JiraChoiceBox _type = Choices(IssueTypes);
     private readonly JiraChoiceBox _project = Choices("HB", "HDCS");
     private readonly TextBox _key = Input();
     private readonly TextBox _subject = Input();
@@ -48,6 +49,7 @@ internal sealed class JiraCreateView : DockPanel
     private readonly StackPanel _body = new() { Margin = new Thickness(0, 0, 8, 0) };
 
     private string? _parentKey;
+    private JsonNode? _parentFields;
     private string? _demandKey;
     private string? _issueType;
     private string? _created;
@@ -64,6 +66,7 @@ internal sealed class JiraCreateView : DockPanel
     public event Action<bool>? EditingChanged;
     private readonly TextBlock _source = Label("需求单号（PH / PRP）");
     private readonly TextBlock _link = Label("");
+    private bool _wasBug;
 
     public JiraCreateView()
     {
@@ -115,11 +118,18 @@ internal sealed class JiraCreateView : DockPanel
         _type.SelectionChanged += async (_, _) =>
         {
             if (_type.IsFiltering || _type.SelectedItem is null) return;
+            if (_wasBug != IsBug)
+            {
+                foreach (var (_, entry) in _configuredFields)
+                    PrefillFromParent(entry.Editor, null);
+                _key.Clear();
+                _wasBug = IsBug;
+            }
             ResetSource();
+            ClearMetadata();
             if (IsSubtask)
             {
                 _project.SelectedIndex = -1;
-                ClearMetadata();
                 _status.Text = "读取 HB 或 HDCS 父任务后加载下拉选项。";
             }
             else if (!_busy && _project.SelectedItem is string)
@@ -206,7 +216,8 @@ internal sealed class JiraCreateView : DockPanel
         };
     }
 
-    private bool IsSubtask => _type.SelectedIndex == 1;
+    private bool IsSubtask => _type.SelectedItem as string == "Sub-开发";
+    private bool IsBug => _type.SelectedItem as string == "Bug";
 
     public void ReleaseKeyboard()
     {
@@ -217,11 +228,18 @@ internal sealed class JiraCreateView : DockPanel
 
     private void ResetSource()
     {
+        if (_parentFields is not null)
+        {
+            foreach (var (_, entry) in _configuredFields)
+                PrefillFromParent(entry.Editor, null);
+        }
+        _parentFields = null;
         _parentKey = _demandKey = null;
         _sourceDepartment = "";
         _demand.ItemsSource = null;
         _demand.Visibility = Visibility.Collapsed;
         _source.Text = IsSubtask ? "父任务单号（HB / HDCS）" : "需求单号（PH / PRP）";
+        _source.Visibility = _key.Visibility = IsBug ? Visibility.Collapsed : Visibility.Visible;
         _key.Tag = IsSubtask ? "输入 HB 或 HDCS 父任务单号" : "输入需求单号或粘贴 Jira 链接";
         _project.IsEnabled = !IsSubtask;
         _link.Text = "";
@@ -233,6 +251,7 @@ internal sealed class JiraCreateView : DockPanel
         _issueType = null;
         _creationFields = null;
         _department.ItemsSource = _preschedule.ItemsSource = _aiMode.ItemsSource = _product.ItemsSource = null;
+        ApplyFieldRules();
         UpdateActions();
     }
 
@@ -252,16 +271,18 @@ internal sealed class JiraCreateView : DockPanel
             await LoadDemand(client, key);
             return;
         }
-        var parent = await client.Issue(key);
+        var parent = await client.Issue(key, allFields: true);
         var fields = parent["fields"]!;
         if (fields["issuetype"]?["subtask"]?.GetValue<bool>() == true)
             throw new InvalidOperationException("请填写普通任务单号作为父任务。");
         _parentKey = JiraClient.Text(parent["key"]);
+        _parentFields = fields;
         _project.SelectedItem = JiraClient.Text(fields["project"]?["key"]);
         var demands = JiraClient.Items(fields["issuelinks"])
             .Where(link => JiraClient.Text(link["type"]?["id"]) == "10600")
             .Select(link => JiraClient.Text(link["inwardIssue"]?["key"]))
             .Where(x => Regex.IsMatch(x, @"\A(?:PH|PRP)-\d+\z")).Distinct().ToArray();
+        await LoadMetadata(client);
         if (demands.Length == 1)
         {
             await LoadDemand(client, demands[0]);
@@ -271,7 +292,6 @@ internal sealed class JiraCreateView : DockPanel
         _demand.ItemsSource = demands;
         _demand.Text = "";
         _link.Text = demands.Length > 0 ? "请选择要关联的需求单。" : "父任务没有可读取的需求关联。请输入 PH / PRP 单号后按 Enter。";
-        await LoadMetadata(client);
     }
 
     private async Task LoadDemand(JiraClient client, string key)
@@ -280,6 +300,12 @@ internal sealed class JiraCreateView : DockPanel
         var issue = await client.Issue(key);
         var fields = issue["fields"]!;
         _demandKey = JiraClient.Text(issue["key"]);
+        if (IsSubtask)
+        {
+            _link.Text = $"父任务 {_parentKey} · 实现以下需求 → {_demandKey}";
+            _status.Text = "请确认从父任务带出的字段后提交。";
+            return;
+        }
         _subject.Text = JiraClient.Text(fields["summary"]);
         _customer.Text = JiraClient.Text(fields["customfield_10204"]);
         _sourceDepartment = JiraClient.Text(fields["customfield_12914"]?["value"]);
@@ -322,19 +348,25 @@ internal sealed class JiraCreateView : DockPanel
         ApplyFieldRules();
         try
         {
-            _product.ItemsSource = await client.StandardProducts(projectId, typeId);
-            _product.SelectedItem = sameProject ? product : null;
-            ApplyDefault("customfield_19100", _product);
+            if (fields["customfield_19100"] is not null)
+            {
+                _product.ItemsSource = await client.StandardProducts(projectId, typeId);
+                _product.SelectedItem = sameProject ? product : null;
+                ApplyDefault("customfield_19100", _product);
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
         {
             if (_product.Items.Count == 0)
             {
+                PrefillParentFields();
                 _status.Text = $"其他选项已加载。标准产品加载失败，请点「读取 Jira」重试。{ex.Message}";
                 return;
             }
         }
-        _status.Text = _demandKey is null ? "下拉选项已加载，请读取需求单。"
+        PrefillParentFields();
+        _status.Text = IsBug ? "请填写 Bug 信息后提交。"
+            : _demandKey is null ? "下拉选项已加载，请读取需求单。"
             : _customer.Text.Length == 0 || _department.SelectedItem is null
                 ? "请补填或确认客户项目与需求来源部门。" : "请填写其余字段后提交。";
     }
@@ -353,7 +385,8 @@ internal sealed class JiraCreateView : DockPanel
 
     private async Task Submit()
     {
-        if (_demandKey is null || _unknown || _linked) return;
+        string? demandKey = _demandKey;
+        if ((!IsBug && demandKey is null) || _unknown || _linked) return;
         var client = new JiraClient();
         bool retryLink = _created is not null;
         if (_created is null)
@@ -369,10 +402,16 @@ internal sealed class JiraCreateView : DockPanel
                 return;
             }
         }
+        if (demandKey is null)
+        {
+            _linked = true;
+            _status.Text = $"已创建 {_created}。";
+            return;
+        }
         try
         {
-            if (!retryLink || !await client.HasDemandLink(_created!, _demandKey))
-                await client.Link(_created!, _demandKey);
+            if (!retryLink || !await client.HasDemandLink(_created!, demandKey))
+                await client.Link(_created!, demandKey);
             _linked = true;
             _status.Text = $"已创建 {_created}，已关联 {_demandKey}。";
         }
@@ -399,7 +438,9 @@ internal sealed class JiraCreateView : DockPanel
             foreach (var field in schema)
             {
                 if (_configuredFields.ContainsKey(field.Key) || field.Key is "project" or "issuetype" or "parent") continue;
-                if (!_fieldRules.ContainsKey(field.Key) && field.Value?["required"]?.GetValue<bool>() != true) continue;
+                if (!(IsBug && field.Key is "priority" or "assignee" or "components" or "versions" or "labels" or "environment")
+                    && !_fieldRules.ContainsKey(field.Key) && field.Value?["required"]?.GetValue<bool>() != true &&
+                    !HasParentDefault(field.Key, field.Value)) continue;
                 string label = JiraClient.Text(field.Value?["name"]);
                 FrameworkElement editor;
                 var options = Options(_creationFields, field.Key).ToArray();
@@ -425,7 +466,8 @@ internal sealed class JiraCreateView : DockPanel
         {
             var (editor, container, label) = field.Value;
             var rule = _fieldRules.GetValueOrDefault(field.Key);
-            container.Visibility = rule?.Visible == false ? Visibility.Collapsed : Visibility.Visible;
+            container.Visibility = rule?.Visible == false || (IsBug && _creationFields?[field.Key] is null)
+                ? Visibility.Collapsed : Visibility.Visible;
             bool required = _creationFields?[field.Key]?["required"]?.GetValue<bool>() == true || rule?.Required == true;
             if (container is StackPanel stack && stack.Children[0] is TextBlock caption)
                 caption.Text = required ? label + " *" : label;
@@ -435,6 +477,7 @@ internal sealed class JiraCreateView : DockPanel
 
     private void ApplyDefault(string id, FrameworkElement editor)
     {
+        if (IsSubtask) return;
         if (_fieldRules.GetValueOrDefault(id) is not { DefaultValue.Length: > 0 } rule) return;
         bool hidden = !rule.Visible;
         switch (editor)
@@ -460,6 +503,73 @@ internal sealed class JiraCreateView : DockPanel
         }
     }
 
+    private bool HasParentDefault(string id, JsonNode? meta)
+    {
+        if (_parentFields?[id] is not { } value) return false;
+        var schema = meta?["schema"];
+        return JiraClient.Text(schema?["type"]) switch
+        {
+            "array" => value is JsonArray { Count: > 0 } &&
+                JiraClient.Text(schema?["items"]) is "user" or "string" or "option" or "component" or "version",
+            "string" or "number" or "date" or "datetime" or "user" or "option" or "priority" or "component" or "version" => true,
+            _ => false
+        };
+    }
+
+    private void PrefillParentFields()
+    {
+        if (_parentFields is null) return;
+        foreach (var (id, entry) in _configuredFields)
+        {
+            var value = _creationFields?[id] is null ? null : _parentFields[id];
+            var options = _creationFields is null ? [] : Options(_creationFields, id);
+            bool isUser = JiraClient.Text(_creationFields?[id]?["schema"]?["type"]) == "user" ||
+                JiraClient.Text(_creationFields?[id]?["schema"]?["items"]) == "user";
+            PrefillFromParent(entry.Editor, value, options, isUser, id == "fixVersions");
+        }
+    }
+
+    private static void PrefillFromParent(FrameworkElement editor, JsonNode? value,
+        IEnumerable<JiraOption>? allowed = null, bool isUser = false, bool useVersionNames = false)
+    {
+        var options = allowed?.ToArray() ?? [];
+        switch (editor)
+        {
+            case TextBox text:
+                text.Text = value is JsonArray
+                    ? string.Join(Environment.NewLine, JiraClient.Items(value)
+                        .Select(item => useVersionNames && item is JsonObject version
+                            ? JiraClient.Text(version["name"] ?? version["id"]) : InputValue(item))
+                        .Where(item => item.Length > 0))
+                    : InputValue(value);
+                break;
+            case DatePicker date:
+                date.SelectedDate = DateTime.TryParse(JiraClient.Text(value), CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var day) ? day.Date : null;
+                break;
+            case ComboBox box:
+                string selected = InputValue(value);
+                string label = value is JsonObject obj ? JiraClient.Text(obj["value"] ?? obj["name"]) : selected;
+                box.SelectedItem = box.Items.Cast<object>().FirstOrDefault(item => item is JiraOption option
+                    ? option.Id == selected
+                    : item is string name && (name == selected || name == label));
+                break;
+            case JiraMultiFilter multi:
+                multi.Clear();
+                foreach (var option in options.Where(option => JiraClient.Items(value).Any(item => InputValue(item) == option.Id)))
+                    multi.Add(option);
+                break;
+        }
+
+        string InputValue(JsonNode? node) => node switch
+        {
+            JsonObject obj when isUser => JiraClient.Text(obj["name"]),
+            JsonObject obj => JiraClient.Text(obj["id"] ?? obj["name"] ?? obj["value"]),
+            JsonValue => JiraClient.Text(node),
+            _ => ""
+        };
+    }
+
     private Dictionary<string, object> BuildFields()
     {
         if (_issueType is null || _creationFields is null || _type.SelectedItem is null || _project.SelectedItem is not string project)
@@ -474,7 +584,7 @@ internal sealed class JiraCreateView : DockPanel
             bool required = meta["required"]?.GetValue<bool>() == true || rule?.Required == true;
             if (entry.Container.Visibility == Visibility.Collapsed)
             {
-                if (!required && string.IsNullOrEmpty(rule?.DefaultValue)) continue;
+                if (!IsSubtask && !required && string.IsNullOrEmpty(rule?.DefaultValue)) continue;
                 ApplyDefault(id, entry.Editor);
             }
             var value = ReadEditor(id, entry.Editor, entry.Label, meta, project);
@@ -510,7 +620,9 @@ internal sealed class JiraCreateView : DockPanel
         {
             string? selected = choice.SelectedItem switch { JiraOption option => option.Id, string text => text, _ => null };
             if (selected is null) return null;
-            return id == "customfield_19100" ? selected : new { id = selected };
+            if (id == "customfield_19100") return selected;
+            if (JiraClient.Text(meta["schema"]?["type"]) == "user") return new { name = selected };
+            return new { id = selected };
         }
         if (editor is not TextBox input || input.Text.Trim() is not { Length: > 0 } value) return null;
         if (id == "fixVersions")
@@ -571,8 +683,8 @@ internal sealed class JiraCreateView : DockPanel
     private void UpdateActions()
     {
         _body.IsEnabled = !_busy && _created is null && !_unknown;
-        _create.Content = _created is not null && !_linked ? "补建关联" : "创建并关联";
-        _create.IsEnabled = !_busy && !_unknown && !_linked && _demandKey is not null && _issueType is not null;
+        _create.Content = IsBug ? "创建 Bug" : _created is not null && !_linked ? "补建关联" : "创建并关联";
+        _create.IsEnabled = !_busy && !_unknown && !_linked && (IsBug || _demandKey is not null) && _issueType is not null;
         _create.Visibility = _linked || _unknown ? Visibility.Collapsed : Visibility.Visible;
         _open.Visibility = _created is null ? Visibility.Collapsed : Visibility.Visible;
         _next.Visibility = _linked || _unknown ? Visibility.Visible : Visibility.Collapsed;

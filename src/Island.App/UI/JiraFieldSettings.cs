@@ -72,7 +72,7 @@ internal sealed class JiraFieldSettings : StackPanel
         _filter.Content = "在任务列表显示为筛选条件";
         _filter.Visibility = creation ? Visibility.Collapsed : Visibility.Visible;
         _project.ItemsSource = new[] { "HB", "HDCS" };
-        _type.ItemsSource = new[] { "开发", "Sub-开发" };
+        _type.ItemsSource = JiraCreateView.IssueTypes;
         _project.SelectedIndex = _type.SelectedIndex = 0;
         var refresh = JiraSettings.ActionButton("读取 Jira 字段", "\uE72C");
         refresh.Click += async (_, _) => await Refresh();
@@ -229,9 +229,12 @@ internal sealed class JiraFieldSettings : StackPanel
                 group == FieldGroup.Column ? "状态" : "填写要求", null));
             var ids = group switch
             {
-                FieldGroup.Create => (_type.SelectedItem as string == "Sub-开发"
-                        ? new[] { "issuetype", "project", "parent", SubtaskDemand }
-                        : new[] { "issuetype", "project", DemandInput }).Concat(BuiltInCreate)
+                FieldGroup.Create => (_type.SelectedItem switch
+                    {
+                        "Sub-开发" => new[] { "issuetype", "project", "parent", SubtaskDemand },
+                        "Bug" => new[] { "issuetype", "project" },
+                        _ => new[] { "issuetype", "project", DemandInput }
+                    }).Concat(BuiltInCreate)
                     .Concat((_metadata?["fields"] as JsonObject)?.Where(field => field.Value?["required"]?.GetValue<bool>() == true)
                         .Select(field => field.Key) ?? []),
                 FieldGroup.Filter => BuiltInFilters,
@@ -564,7 +567,7 @@ internal sealed class JiraFieldSettings : StackPanel
         }).Where(x => x.Id.Length > 0).ToArray();
         if (values.Length > 0 && field.Id is not ("project" or "issuetype")) return values;
         if (_create && field.Id is "project" or "issuetype")
-            return (field.Id == "project" ? new[] { "HB", "HDCS" } : new[] { "开发", "Sub-开发" })
+            return (field.Id == "project" ? new[] { "HB", "HDCS" } : JiraCreateView.IssueTypes)
                 .Select(value => new JiraOption(value, value)).ToArray();
         if (field.Id is "project" or "issuetype" or "status" or "priority" or "resolution")
             return await new JiraClient().TaskFilterOptions(field.Id);

@@ -267,30 +267,22 @@
   <DataTemplate x:Key="JiraTaskStatusCell">
     <Border x:Name="Pill" CornerRadius="10" Padding="8,2" Margin="7,0,2,0"
             HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource IslandEdge}">
-      <TextBlock x:Name="Label" Text="{Binding}" Foreground="{DynamicResource IslandInk}" TextTrimming="CharacterEllipsis" />
+      <TextBlock x:Name="Label" Text="{Binding Label}" Foreground="{DynamicResource IslandInk}" TextTrimming="CharacterEllipsis" />
     </Border>
     <DataTemplate.Triggers>
-      <DataTrigger Binding="{Binding}" Value="开发完成">
+      <DataTrigger Binding="{Binding Tone}" Value="Complete">
         <Setter TargetName="Pill" Property="Background" Value="{DynamicResource JiraPositiveFill}" />
         <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource JiraPositiveText}" />
       </DataTrigger>
-      <DataTrigger Binding="{Binding}" Value="测试完成">
-        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource JiraPositiveFill}" />
-        <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource JiraPositiveText}" />
-      </DataTrigger>
-      <DataTrigger Binding="{Binding}" Value="关闭">
-        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource JiraPositiveFill}" />
-        <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource JiraPositiveText}" />
-      </DataTrigger>
-      <DataTrigger Binding="{Binding}" Value="开发中">
+      <DataTrigger Binding="{Binding Tone}" Value="InProgress">
         <Setter TargetName="Pill" Property="Background" Value="{DynamicResource JiraInProgressFill}" />
         <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource JiraInProgressText}" />
       </DataTrigger>
-      <DataTrigger Binding="{Binding}" Value="测试中">
-        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource JiraInProgressFill}" />
-        <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource JiraInProgressText}" />
+      <DataTrigger Binding="{Binding HasAccent}" Value="True">
+        <Setter TargetName="Pill" Property="Background" Value="{Binding Accent}" />
+        <Setter TargetName="Label" Property="Foreground" Value="White" />
       </DataTrigger>
-      <DataTrigger Binding="{Binding}" Value="">
+      <DataTrigger Binding="{Binding Label}" Value="">
         <Setter TargetName="Pill" Property="Visibility" Value="Collapsed" />
       </DataTrigger>
     </DataTemplate.Triggers>

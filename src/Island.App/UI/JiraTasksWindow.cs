@@ -158,7 +158,9 @@ internal sealed class JiraTasksView : DockPanel
         filters.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
         DockPanel.SetDock(filters, Dock.Top);
         _refresh.ToolTip = "按当前筛选条件重新查询";
-        var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { _refresh } };
+        var monthlyHours = Button("计算本月工时");
+        monthlyHours.Click += (_, _) => ShowMonthlyHours();
+        var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { _refresh, monthlyHours } };
         SetDock(quick, Dock.Right);
         headingRow.Children.Add(quick);
         if (embedded)
@@ -357,6 +359,150 @@ internal sealed class JiraTasksView : DockPanel
         catch (Exception)
         {
             if (request == _versionRequest) _version.Notice("解决版本加载失败，请重新选择项目。");
+        }
+    }
+
+    private void ShowMonthlyHours()
+    {
+        var person = new JiraMultiFilter("统计人员", "输入 Jira 用户名或姓名并选择一人");
+        BindUserOptions(person, "customfield_10108");
+        var from = DateInput();
+        var to = DateInput();
+        var calculate = Button("计算", primary: true);
+        var result = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        result.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
+        var projects = new JiraMultiFilter("项目", "可多选，留空时不限项目");
+        var types = new JiraMultiFilter("类型", "可多选，留空时按工时统计规则匹配类型");
+        var statuses = new JiraMultiFilter("状态", "可多选，清空后不限状态");
+        foreach (string status in new[] { "设计已审核", "设计完成", "开发完成", "测试完成", "已解决", "关闭" })
+            statuses.Add(new JiraOption(status, status));
+        var inputs = new StackPanel
+        {
+            Children =
+            {
+                new UniformGrid { Columns = 2, Children = { person, DateRange("统计区间", from, to) } },
+                new UniformGrid { Columns = 3, Children = { projects, types, statuses } }
+            }
+        };
+        var close = Button("关闭");
+        var toolbar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Children = { calculate, close }
+        };
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+            HeadersVisibility = DataGridHeadersVisibility.Column, SelectionMode = DataGridSelectionMode.Single,
+            EnableRowVirtualization = true, RowHeight = 32
+        };
+        ApplyGridTheme(grid);
+        AutomationProperties.SetName(grid, "纳入统计的 Jira 单据");
+        AddColumn("单号", nameof(JiraMonthlyHoursRow.Key), new DataGridLength(108));
+        AddColumn("类型", nameof(JiraMonthlyHoursRow.Type), new DataGridLength(88));
+        AddColumn("主题", nameof(JiraMonthlyHoursRow.Summary), new DataGridLength(1, DataGridLengthUnitType.Star));
+        grid.Columns.Add(StatusColumn(Resources["JiraTaskStatusCell"], 112));
+        AddColumn("开发工时", nameof(JiraMonthlyHoursRow.Development), new DataGridLength(90), hours: true);
+        AddColumn("设计工时", nameof(JiraMonthlyHoursRow.Design), new DataGridLength(90), hours: true);
+        AddColumn("合计工时", nameof(JiraMonthlyHoursRow.Total), new DataGridLength(90), hours: true);
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12), Children = { inputs, toolbar } };
+        SetDock(header, Dock.Top);
+        SetDock(result, Dock.Bottom);
+        var layout = new DockPanel { Margin = new Thickness(16), Children = { header, result, grid } };
+        var owner = Window.GetWindow(this);
+        var dialog = new Window
+        {
+            Title = "计算本月工时", Owner = owner,
+            WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+            Width = Math.Min(1000, SystemParameters.WorkArea.Width), Height = Math.Min(700, SystemParameters.WorkArea.Height),
+            MinWidth = 640, MinHeight = 360, ShowInTaskbar = owner is null, Content = layout,
+            FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), UseLayoutRounding = true
+        };
+        dialog.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative)
+        });
+        IslandTheme.Apply(dialog.Resources, IslandPreferences.Load());
+        dialog.SetResourceReference(Control.BackgroundProperty, IslandTheme.BackgroundColor);
+        dialog.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
+
+        var today = DateTime.Today;
+        var month = new DateTime(today.Year, today.Month, 1);
+        from.SelectedDate = month.AddMonths(-1).AddDays(25);
+        to.SelectedDate = month.AddDays(24);
+        if (_developer.Values is [var developer]) person.Add(new JiraOption(developer, developer));
+        else if (_developer.Values.Length == 0 && _username is { Length: > 0 } username)
+            person.Add(new JiraOption(username, username));
+        person.SelectionChanged += ClearResults;
+        projects.SelectionChanged += ClearResults;
+        types.SelectionChanged += ClearResults;
+        statuses.SelectionChanged += ClearResults;
+        from.SelectedDateChanged += (_, _) => ClearResults();
+        to.SelectedDateChanged += (_, _) => ClearResults();
+        using var lifetime = new CancellationTokenSource();
+        var cancellation = lifetime.Token;
+        dialog.Closed += (_, _) => lifetime.Cancel();
+        dialog.Loaded += async (_, _) => await Task.WhenAll(
+            LoadOptions(projects, "project"), LoadOptions(types, "issuetype"), LoadOptions(statuses, "status"));
+        close.Click += (_, _) => dialog.Close();
+        calculate.Click += async (_, _) =>
+        {
+            if (person.Values is not [var username])
+            {
+                result.Text = "请选择一位统计人员。";
+                return;
+            }
+            if (from.SelectedDate is not DateTime start || to.SelectedDate is not DateTime end ||
+                start > end || end.Date == DateTime.MaxValue.Date)
+            {
+                result.Text = "请选择有效的统计区间。";
+                return;
+            }
+            inputs.IsEnabled = calculate.IsEnabled = false;
+            grid.ItemsSource = null;
+            result.Text = "正在从 Jira 计算工时…";
+            try
+            {
+                var rows = await new JiraClient().MonthlyTaskHours(username, start, end,
+                    projects.Values, types.Values, statuses.Values, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                grid.ItemsSource = rows;
+                decimal development = rows.Sum(row => row.Development ?? 0);
+                decimal design = rows.Sum(row => row.Design ?? 0);
+                result.Text = $"{rows.Length} 张单据 · 计划开发 {development:G29} 小时 · 计划设计 {design:G29} 小时 · 合计 {development + design:G29} 小时";
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception ex) { result.Text = $"工时计算失败。{ex.Message}"; }
+            finally
+            {
+                inputs.IsEnabled = calculate.IsEnabled = true;
+            }
+        };
+        dialog.ShowDialog();
+
+        async Task LoadOptions(JiraMultiFilter control, string endpoint)
+        {
+            try
+            {
+                var options = await new JiraClient().TaskFilterOptions(endpoint, cancellation);
+                if (!cancellation.IsCancellationRequested) control.Options(options);
+            }
+            catch (Exception ex)
+            {
+                if (!cancellation.IsCancellationRequested) control.Notice($"选项加载失败。{ex.Message}");
+            }
+        }
+
+        void ClearResults()
+        {
+            grid.ItemsSource = null;
+            result.Text = "";
+        }
+
+        void AddColumn(string title, string property, DataGridLength width, bool hours = false)
+        {
+            var binding = new Binding(property) { TargetNullValue = "—" };
+            if (hours) binding.StringFormat = "G29";
+            grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = width });
         }
     }
 
@@ -606,16 +752,22 @@ internal sealed class JiraTasksView : DockPanel
 
     private void ConfigureGrid()
     {
-        _grid.SetResourceReference(DataGrid.BackgroundProperty, IslandTheme.BackgroundColor);
-        _grid.SetResourceReference(DataGrid.ForegroundProperty, IslandTheme.Ink);
-        _grid.SetResourceReference(DataGrid.BorderBrushProperty, IslandTheme.Edge);
-        _grid.SetResourceReference(DataGrid.HorizontalGridLinesBrushProperty, IslandTheme.Edge);
-        _grid.SetResourceReference(DataGrid.RowBackgroundProperty, IslandTheme.BackgroundColor);
-        _grid.SetResourceReference(DataGrid.AlternatingRowBackgroundProperty, IslandTheme.MessagePanel);
-        _grid.Resources[typeof(ScrollBar)] = Resources["IslandBidirectionalScrollBar"];
-        ScrollViewer.SetHorizontalScrollBarVisibility(_grid, ScrollBarVisibility.Auto);
-        ScrollViewer.SetVerticalScrollBarVisibility(_grid, ScrollBarVisibility.Auto);
+        ApplyGridTheme(_grid);
         AutomationProperties.SetName(_grid, "Jira 任务单表格");
+        ConfigureTaskColumns();
+    }
+
+    private void ApplyGridTheme(DataGrid grid)
+    {
+        grid.SetResourceReference(DataGrid.BackgroundProperty, IslandTheme.BackgroundColor);
+        grid.SetResourceReference(DataGrid.ForegroundProperty, IslandTheme.Ink);
+        grid.SetResourceReference(DataGrid.BorderBrushProperty, IslandTheme.Edge);
+        grid.SetResourceReference(DataGrid.HorizontalGridLinesBrushProperty, IslandTheme.Edge);
+        grid.SetResourceReference(DataGrid.RowBackgroundProperty, IslandTheme.BackgroundColor);
+        grid.SetResourceReference(DataGrid.AlternatingRowBackgroundProperty, IslandTheme.MessagePanel);
+        grid.Resources[typeof(ScrollBar)] = Resources["IslandBidirectionalScrollBar"];
+        ScrollViewer.SetHorizontalScrollBarVisibility(grid, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(grid, ScrollBarVisibility.Auto);
         var header = new Style(typeof(DataGridColumnHeader));
         header.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(IslandTheme.Tile)));
         header.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension(IslandTheme.Edge)));
@@ -623,14 +775,18 @@ internal sealed class JiraTasksView : DockPanel
         header.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
         header.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(7, 5, 7, 5)));
         header.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
-        _grid.ColumnHeaderStyle = header;
+        grid.ColumnHeaderStyle = header;
         var cellStyle = new Style(typeof(DataGridCell));
         var selected = new Trigger { Property = DataGridCell.IsSelectedProperty, Value = true };
         selected.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension(IslandTheme.Edge)));
         selected.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension(IslandTheme.Edge)));
         selected.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
         cellStyle.Triggers.Add(selected);
-        _grid.CellStyle = cellStyle;
+        grid.CellStyle = cellStyle;
+    }
+
+    private void ConfigureTaskColumns()
+    {
         var cells = new Style(typeof(TextBlock));
         cells.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension(IslandTheme.Ink)));
         cells.Setters.Add(new Setter(TextBlock.MarginProperty, new Thickness(7, 0, 7, 0)));
@@ -663,15 +819,47 @@ internal sealed class JiraTasksView : DockPanel
             var binding = new Binding(member) { Converter = string.IsNullOrWhiteSpace(fallback) ? null : new EmptyCellFallback(fallback) };
             if (member == nameof(JiraTaskRow.Status))
             {
-                var status = new FrameworkElementFactory(typeof(ContentControl));
-                status.SetBinding(ContentControl.ContentProperty, binding);
-                status.SetValue(ContentControl.ContentTemplateProperty, Resources["JiraTaskStatusCell"]);
-                _grid.Columns.Add(new DataGridTemplateColumn { Header = title, Width = new DataGridLength(width),
-                    CellTemplate = new DataTemplate { VisualTree = status } });
+                _grid.Columns.Add(StatusColumn(Resources["JiraTaskStatusCell"], width, fallback));
                 return;
             }
             _grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = new DataGridLength(width), ElementStyle = cells });
         }
+    }
+
+    private static DataGridTemplateColumn StatusColumn(object template, double width, string? fallback = null)
+    {
+        var status = new FrameworkElementFactory(typeof(ContentControl));
+        status.SetBinding(ContentControl.ContentProperty, new Binding { Converter = new StatusCellConverter(fallback) });
+        status.SetValue(ContentControl.ContentTemplateProperty, template);
+        return new DataGridTemplateColumn { Header = "状态", Width = new DataGridLength(width),
+            CellTemplate = new DataTemplate { VisualTree = status } };
+    }
+
+    private sealed record StatusCell(string Label, JiraStatusTone Tone, Brush? Accent = null)
+    {
+        public bool HasAccent => Accent is not null;
+    }
+
+    private sealed class StatusCellConverter(string? fallback) : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+            value switch
+            {
+                JiraMonthlyHoursRow row => new StatusCell(row.Status, row.StatusTone, row.Status switch
+                {
+                    "设计已审核" => Brushes.DarkMagenta,
+                    "设计完成" => Brushes.DarkSlateBlue,
+                    "开发完成" => Brushes.RoyalBlue,
+                    "测试完成" => Brushes.Teal,
+                    "已解决" => Brushes.SeaGreen,
+                    "关闭" => Brushes.DarkSlateGray,
+                    _ => null
+                }),
+                JiraTaskRow row when !string.IsNullOrWhiteSpace(row.Status) => new StatusCell(row.Status, row.StatusTone),
+                _ => new StatusCell(fallback ?? "", JiraStatusTone.Neutral)
+            };
+
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 
     private sealed class EmptyCellFallback(string fallback) : IValueConverter
