@@ -1,6 +1,8 @@
 图标来源（Fuyu 品牌资源目录）
 https://raw.githubusercontent.com/TixXin/Fuyu/437856286f6eb1aaaada763c76c3889faa74a6fc/src/assets/brands/README.md
 
+2026-12-03 更新：Agent 设置、会话和用量摘要共用 [Fuyu 的品牌资产快照](https://github.com/TixXin/Fuyu/tree/6a7194b0c62109d54a1a6015ebe331c9f7c7559c/src/assets/brands)。SVG 与 WebP 在打包前转为 PNG。
+
 以下 AI Agent 图标于 2026-11-04 取得，用于在小岛上标识正在运行的 Agent：
 
 | 文件 | 官网 | 原始资源 |

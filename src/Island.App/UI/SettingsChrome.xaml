@@ -18,12 +18,12 @@
                        RadiusX="3" RadiusY="3" Margin="1" Visibility="Collapsed" IsHitTestVisible="False" />
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsSelected" Value="True">
-              <Setter TargetName="ItemFace" Property="Background" Value="{DynamicResource SettingsField}" />
-            </Trigger>
             <Trigger Property="IsHighlighted" Value="True">
               <Setter TargetName="ItemFace" Property="Background" Value="{DynamicResource SettingsHover}" />
               <Setter TargetName="ItemFocus" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="ItemFace" Property="Background" Value="{DynamicResource SettingsSelection}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Foreground" Value="{DynamicResource SettingsMuted}" />
@@ -38,7 +38,7 @@
     <Setter Property="MaxDropDownHeight" Value="280" />
     <Setter Property="Padding" Value="9,4,27,4" />
     <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
-    <Setter Property="Background" Value="{DynamicResource SettingsSelection}" />
+    <Setter Property="Background" Value="{DynamicResource SettingsField}" />
     <Setter Property="BorderBrush" Value="{DynamicResource SettingsRule}" />
     <Setter Property="ItemContainerStyle" Value="{StaticResource SettingsComboItem}" />
     <Setter Property="Template">
@@ -172,7 +172,7 @@
   </Style>
   <Style x:Key="SettingsAction" TargetType="Button">
     <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
-    <Setter Property="Background" Value="{DynamicResource SettingsSelection}" />
+    <Setter Property="Background" Value="{DynamicResource SettingsField}" />
     <Setter Property="BorderBrush" Value="{DynamicResource SettingsRule}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="MinHeight" Value="29" />
@@ -194,7 +194,7 @@
               <Setter TargetName="Face" Property="BorderThickness" Value="1" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsSelection}" />
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsRule}" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="Face" Property="Opacity" Value="0.5" />
@@ -238,12 +238,58 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="SettingsPageTabs" TargetType="TabControl">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TabControl">
+          <DockPanel KeyboardNavigation.TabNavigation="Local">
+            <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsRule}">
+              <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" />
+            </Border>
+            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
+                              KeyboardNavigation.TabIndex="1" />
+          </DockPanel>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Setter Property="ItemContainerStyle">
+      <Setter.Value>
+        <Style TargetType="TabItem">
+          <Setter Property="Foreground" Value="{DynamicResource SettingsMuted}" />
+          <Setter Property="Margin" Value="0,0,6,4" />
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="TabItem">
+                <Border x:Name="TabFace" CornerRadius="7" BorderThickness="1" BorderBrush="Transparent"
+                        Background="Transparent" Padding="13,7">
+                  <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="TabFace" Property="Background" Value="{DynamicResource SettingsHover}" />
+                  </Trigger>
+                  <Trigger Property="IsSelected" Value="True">
+                    <Setter TargetName="TabFace" Property="Background" Value="{DynamicResource SettingsSelection}" />
+                    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                  </Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="TabFace" Property="BorderBrush" Value="{DynamicResource SettingsAccent}" />
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="SettingsNav" TargetType="Button">
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
-    <Setter Property="Height" Value="40" />
+    <Setter Property="Foreground" Value="{DynamicResource SettingsMuted}" />
+    <Setter Property="Height" Value="35" />
     <Setter Property="Padding" Value="12,5" />
     <Setter Property="Template">
       <Setter.Value>
@@ -261,11 +307,12 @@
               <Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsHover}" />
             </Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True">
-              <Setter TargetName="Marker" Property="Visibility" Value="Visible" />
+              <Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsHover}" />
             </Trigger>
             <Trigger Property="Tag" Value="selected">
               <Setter TargetName="Face" Property="Background" Value="{DynamicResource SettingsSelection}" />
               <Setter TargetName="Marker" Property="Visibility" Value="Visible" />
+              <Setter Property="Foreground" Value="{DynamicResource SettingsAccent}" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -307,7 +354,7 @@
                 </ControlTemplate>
               </ToggleButton.Template>
             </ToggleButton>
-            <Border x:Name="ChildBranch" Margin="20,0,0,0" Padding="7,0,0,0"
+            <Border x:Name="ChildBranch" Margin="14,0,0,0" Padding="7,0,0,0"
                     BorderThickness="1,0,0,0" BorderBrush="{DynamicResource SettingsRule}" Visibility="Collapsed">
               <ContentPresenter ContentSource="Content" />
             </Border>

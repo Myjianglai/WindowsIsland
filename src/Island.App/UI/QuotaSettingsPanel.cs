@@ -159,7 +159,7 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
             {
                 QuotaService.Claude => "只读取官方状态栏导出的额度字段。配置方法见 README。",
                 QuotaService.DeepSeek => "直连 DeepSeek 官方余额接口，密钥用 Windows DPAPI 保存。",
-                QuotaService.WorkBuddy => "当前支持手动录入，官方开放接口尚未提供个人剩余积分查询。",
+                QuotaService.WorkBuddy => "从本机会话记录统计已用积分。剩余积分可另行手动记录。",
                 QuotaService.Cursor => "使用官方 CLI 检查登录状态，个人额度在 Cursor 官网可查看。",
                 _ => "通过本机的 Codex App Server 查询额度，使用客户端现有登录。"
             };

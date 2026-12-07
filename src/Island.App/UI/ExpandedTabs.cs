@@ -170,9 +170,12 @@ internal sealed class ExpandedTabs : DockPanel
         ActivityPanel.SettingsChanged += () => ApplyPreferences(_preferences);
         ClipboardSettings.Changed += () =>
         {
+            bool hadShelf = HasShelf;
+            if (!ClipboardSettings.Enabled) _clipboardWindow?.Close();
             _clipboard.Render();
-            _popupClipboard?.Render();
+            _clipboardWindow?.RefreshOptions();
             ApplyPreferences(_preferences);
+            if (hadShelf != HasShelf) ShelfAvailabilityChanged?.Invoke();
         };
         AddPage(IslandPage.Xiaohongshu, Xiaohongshu);
         var refresh = IconButton("刷新额度", PanelIcons.Refresh());
@@ -381,12 +384,11 @@ internal sealed class ExpandedTabs : DockPanel
         System.Windows.Automation.AutomationProperties.SetName(_compactLyricButton, compactLyrics ? "关闭岛上歌词" : "开启岛上歌词");
         if (redrawQuotas) SetQuota(_quotaSnapshot);
         _navigation.Children.Clear();
-        var enabled = preferences.Pages.Where(page => page.Enabled &&
+        var enabled = preferences.Pages.Where(page => (page.Page == IslandPage.Shelf ? ClipboardSettings.Options.Shelf : page.Enabled) &&
             (page.Page != IslandPage.Todo || ActivityPanel.Options.Todo) &&
             (page.Page != IslandPage.Messages || ActivityPanel.Options.Messages) &&
             (page.Page != IslandPage.Agent || ActivityPanel.Options.Enabled) &&
-            (page.Page != IslandPage.Clipboard || ClipboardSettings.Enabled) &&
-            (page.Page != IslandPage.Shelf || ClipboardSettings.Options.Shelf)).ToArray();
+            (page.Page != IslandPage.Clipboard || ClipboardSettings.Enabled)).ToArray();
         _enabled = enabled.Select(item => item.Page).ToArray();
         foreach (var item in enabled)
         {
@@ -442,6 +444,7 @@ internal sealed class ExpandedTabs : DockPanel
         }
     }
     public int ShelfCount => _shelf.Count;
+    public event Action? ShelfAvailabilityChanged;
     public event Action ShelfChanged
     {
         add => _shelf.CountChanged += value;
@@ -569,30 +572,36 @@ internal sealed class ExpandedTabs : DockPanel
 
     public void SetDevices(IslandEvent message) => _devices.Update(message);
 
-    private ClipboardHistoryView? _popupClipboard;
-    private Window? _clipboardWindow;
+    private ClipboardPopup? _clipboardWindow;
     private IslandEvent? _lastClipboard;
 
     public void SetClipboard(IslandEvent message)
     {
         _lastClipboard = message;
         _clipboard.Update(message);
-        _popupClipboard?.Update(message);
+        _clipboardWindow?.History.Update(message);
     }
 
     public void OpenClipboard()
     {
         if (!_enabled.Contains(IslandPage.Clipboard)) return;
         if (!ClipboardSettings.Options.Separate) { SelectPage(IslandPage.Clipboard); return; }
-        if (_clipboardWindow is not null) { _clipboardWindow.Activate(); return; }
-        var view = new ClipboardHistoryView(limitVisibleRows: true) { Margin = new Thickness(12) };
-        if (_lastClipboard is { } message) view.Update(message);
-        _popupClipboard = view;
-        _clipboardWindow = new Window { Title = "剪贴板历史", Width = 420, Height = 370,
-            Content = view, WindowStartupLocation = WindowStartupLocation.CenterScreen };
-        _clipboardWindow.SetResourceReference(Window.BackgroundProperty, IslandTheme.Surface);
-        _clipboardWindow.Closed += (_, _) => { _clipboardWindow = null; _popupClipboard = null; };
-        _clipboardWindow.Show();
+        OpenClipboardPopup(ClipboardPaste.GetForegroundWindow());
+    }
+
+    public void OpenClipboardPopup(IntPtr pasteTarget)
+    {
+        if (!ClipboardSettings.Enabled) return;
+        if (_clipboardWindow is { } open)
+        {
+            open.Reopen(pasteTarget);
+            return;
+        }
+        var popup = new ClipboardPopup(pasteTarget, _preferences);
+        if (_lastClipboard is { } message) popup.History.Update(message);
+        _clipboardWindow = popup;
+        popup.Closed += (_, _) => _clipboardWindow = null;
+        popup.Show();
     }
 
     public void ExpireShelf() => _shelf.Expire();

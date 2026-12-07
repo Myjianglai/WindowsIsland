@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Input;
+using System.Windows.Interop;
 using Island.App.Persistence;
 using Island.Core.Events;
 
@@ -20,19 +22,40 @@ internal sealed class SettingsWindow : Window
     public event Action? ExitRequested;
     public event Action? OpenJiraCreateRequested;
     public event Action? OpenJiraTasksRequested;
+    public event Action<IslandEvent>? AgentReminderPreviewRequested;
     private IslandPreferences _appearance = new();
 
     public void SyncTheme(IslandPreferences preferences)
     {
         _appearance = preferences;
         SettingsRows.ApplyTheme(preferences);
+        SyncTitleBar();
     }
 
     private void SystemThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e) =>
         Dispatcher.InvokeAsync(() =>
         {
-            if (_appearance.Skin == IslandSkin.System) SettingsRows.ApplyTheme(_appearance);
+            if (_appearance.Skin == IslandSkin.System) SyncTheme(_appearance);
+            else SyncTitleBar();
         });
+
+    private void SyncTitleBar()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+
+        static uint ColorRef(Color color) => (uint)(color.R | (color.G << 8) | (color.B << 16));
+        const uint defaultColor = uint.MaxValue;
+        const int captionColor = 35, textColor = 36;
+        uint caption = SystemParameters.HighContrast ? defaultColor : ColorRef(SettingsRows.Canvas.Color);
+        uint text = SystemParameters.HighContrast ? defaultColor : ColorRef(SettingsRows.Ink.Color);
+        DwmSetWindowAttribute(handle, captionColor, in caption, sizeof(uint));
+        DwmSetWindowAttribute(handle, textColor, in text, sizeof(uint));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, in uint value, int size);
 
     private readonly GeneralSettings _general;
     private readonly TextBlock _saveError = new() { Foreground = SettingsRows.Brush("#FF8890"),
@@ -51,14 +74,15 @@ internal sealed class SettingsWindow : Window
         Func<Guid, IReadOnlyList<QuotaMetric>> metricsFor)
     {
         Title = "灵动岛设置";
-        Width = Math.Min(1360, SystemParameters.WorkArea.Width * .95);
-        Height = Math.Min(960, SystemParameters.WorkArea.Height * .92);
-        MinWidth = 600;
+        Width = Math.Min(1200, SystemParameters.WorkArea.Width * .95);
+        Height = Math.Min(880, SystemParameters.WorkArea.Height * .92);
+        MinWidth = 650;
         MinHeight = 380;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
         UseLayoutRounding = true;
         SyncTheme(preferences);
+        SourceInitialized += (_, _) => SyncTitleBar();
         SettingsRows.RegisterTheme(Resources);
         Background = SettingsRows.Canvas;
         Foreground = SettingsRows.Ink;
@@ -144,28 +168,36 @@ internal sealed class SettingsWindow : Window
         content.Children.Add(save);
         content.Children.Add(status);
         var general = _general = new GeneralSettings(preferences, applyPreferences);
-        var sidebar = new StackPanel { Margin = new Thickness(8, 0, 8, 8) };
+        var sidebar = new StackPanel { Margin = new Thickness(12, 0, 10, 8) };
+        var pinnedNavigation = new StackPanel { Margin = new Thickness(12, 6, 10, 0) };
         var navigation = new List<(Button Button, string Keywords)>();
         var groups = new List<(Expander Group, StackPanel Items)>();
         Panel navigationTarget = sidebar;
-        var heading = new TextBlock { FontSize = 27, FontWeight = FontWeights.SemiBold,
-            Foreground = SettingsRows.Ink, Margin = new Thickness(0, 0, 0, 19) };
+        string? category = null;
+        var breadcrumb = new TextBlock { Foreground = SettingsRows.Muted, FontSize = 12, FontWeight = FontWeights.Medium };
+        var heading = new TextBlock { FontSize = 28, FontWeight = FontWeights.SemiBold,
+            Foreground = SettingsRows.Ink, Margin = new Thickness(0, 3, 0, 0) };
         var page = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch };
-        var main = new DockPanel { Margin = new Thickness(22, 22, 10, 14) };
-        DockPanel.SetDock(heading, Dock.Top);
-        DockPanel.SetDock(_saveError, Dock.Top);
-        main.Children.Add(heading);
-        main.Children.Add(_saveError);
+            VerticalContentAlignment = VerticalAlignment.Stretch, Margin = new Thickness(26, 18, 18, 12) };
+        var titleContent = new StackPanel { Children = { breadcrumb, heading, _saveError } };
+        var titleBar = new Border { BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(26, 16, 22, 14), Child = titleContent };
+        var main = new DockPanel();
+        DockPanel.SetDock(titleBar, Dock.Top);
+        main.Children.Add(titleBar);
         main.Children.Add(page);
         void Category(string label, string glyph, FrameworkElement? icon = null)
         {
-            var children = new StackPanel { Margin = new Thickness(5, 0, 0, 0) };
+            category = label;
+            var children = new StackPanel();
+            var symbol = icon ?? SettingsIcons.Create(glyph, SettingsRows.Muted);
+            symbol.Margin = new Thickness(0, 0, 8, 0);
             var group = new Expander { Header = new StackPanel { Orientation = Orientation.Horizontal,
-                    Children = { icon ?? SettingsRows.Icon(glyph, SettingsRows.Muted),
-                        new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, FontSize = 14 } } },
+                    Children = { symbol,
+                        new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, FontSize = 12,
+                            FontWeight = FontWeights.SemiBold } } },
                 IsExpanded = true, Content = children,
-                Foreground = SettingsRows.Ink, Margin = new Thickness(0, 0, 0, 12) };
+                Foreground = SettingsRows.Muted, Margin = new Thickness(0, 4, 0, 10) };
             group.SetResourceReference(StyleProperty, "SettingsNavGroup");
             System.Windows.Automation.AutomationProperties.SetName(group, label);
             groups.Add((group, children));
@@ -174,8 +206,10 @@ internal sealed class SettingsWindow : Window
         }
         Button AddPage(string title, string glyph, FrameworkElement body, string? section = null, string keywords = "")
         {
-            var icon = SettingsRows.Icon(glyph);
-            var name = new TextBlock { Text = title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+            var icon = SettingsIcons.Create(glyph);
+            icon.Margin = new Thickness(0, 0, 8, 0);
+            string? parent = category;
+            var name = new TextBlock { Text = title, FontSize = 14, Foreground = SettingsRows.Ink, VerticalAlignment = VerticalAlignment.Center };
             var button = new Button
             {
                 Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, name } }
@@ -185,78 +219,82 @@ internal sealed class SettingsWindow : Window
             button.Click += (_, _) =>
             {
                 foreach (var item in navigation) item.Button.Tag = item.Button == button ? "selected" : null;
+                breadcrumb.Text = parent is null ? "设置" : $"设置 / {parent}";
                 heading.Text = title;
                 page.Content = body;
                 if (section is not null) general.ShowSection(section);
             };
-            navigation.Add((button, $"{title} {keywords}"));
+            navigation.Add((button, $"{parent} {title} {keywords}"));
             navigationTarget.Children.Add(button);
             return button;
         }
         var overview = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-        var home = AddPage("概览", "\uE80F", new ScrollViewer { Content = overview, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+        var home = AddPage("概览", "compass", new ScrollViewer { Content = overview, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             keywords: "首页");
-        Category("基础", "\uE713");
-        var basics = AddPage("常规", "\uE713", startupPage, keywords: "启动 开机 退出");
-        var appearance = AddPage("外观", "\uE8A9", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角");
-        AddPage("收起样式", "\uE8A9", general, "岛体外观", "刘海 胶囊 形状 缩放 位置");
-        AddPage("展开外观", "\uE740", general, "展开外观", "功能页 标签 排序 小红书");
-        AddPage("显示器与时钟", "\uE7F4", general, "岛体显示", "屏幕 时钟 时间 歌词");
-        AddPage("窗口行为", "\uE737", general, "窗口行为", "置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧");
-        Category("功能", "\uE80A");
-        var data = AddPage("数据源", "\uE90F", new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+        Category("基础", "settings-2");
+        var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出");
+        var appearance = AddPage("外观", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角");
+        AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置");
+        AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
+        AddPage("显示器与时钟", "monitor", general, "岛体显示", "屏幕 时钟 时间 歌词");
+        AddPage("窗口行为", "mouse-pointer-2", general, "窗口行为", "置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧");
+        Category("功能", "grid-2x2");
+        var data = AddPage("数据源", "database", new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             keywords: "音乐 电量 系统监控");
-        var todo = AddPage("待办", "\uE9D5", ActivityPanel.Settings("待办"), keywords: "日历 笔记 番茄钟 提醒");
-        var calendar = AddPage("日历", "\uE787", CalendarSettings.Build(), keywords: "日程 订阅 ICS 会前提醒 农历");
+        var todo = AddPage("待办", "list-todo", ActivityPanel.Settings("待办"), keywords: "日历 笔记 番茄钟 提醒");
+        var calendar = AddPage("日历", "calendar-days", CalendarSettings.Build(), keywords: "日程 订阅 ICS 会前提醒 农历");
         ShowCalendarSettings = () => calendar.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var messages = AddPage("消息", "\uEA8F", ActivityPanel.MessageSettings(), keywords: "QQ 微信 企业微信 邮箱 IMAP 通知 飞书 钉钉 TIM Telegram Discord WhatsApp");
+        var messages = AddPage("消息", "message-circle", ActivityPanel.MessageSettings(), keywords: "QQ 微信 企业微信 邮箱 IMAP 通知 飞书 钉钉 TIM Telegram Discord WhatsApp");
         ShowMessageSettings = () => messages.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var clipboard = AddPage("剪贴板与文件", "\uE77F", ClipboardSettings.Build(store, applySources), keywords: "文件中转 图片 快捷键");
-        var batteries = AddPage("显示与设备", "\uE850", new ScrollViewer
+        var clipboard = AddPage("剪贴板与文件", "clipboard-list", ClipboardSettings.Build(store, applySources), keywords: "文件中转 图片 快捷键");
+        var batteries = AddPage("显示与设备", "battery-charging", new ScrollViewer
         {
             Content = general.BatteryAppearance, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         });
         general.OpenBatterySettings += () => batteries.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Category("AI Agent", "\uE99A");
-        var agent = AddPage("AI 会话", "\uE8BD", ActivityPanel.AgentSettings(), keywords: "Codex Claude Orca 审批 钩子 权限 提示音");
-        var quota = AddPage("AI 额度", "\uE9D9", new QuotaSettingsPanel(quotaAccounts, refreshQuotas, metricsFor, general.QuotaAppearance),
+        Category("AI Agent", "bot");
+        var agent = AddPage("AI 会话", "bot", ActivityPanel.AgentSettings(), keywords: "Codex Claude Orca 审批 钩子 权限 提示音");
+        AddPage("AI 提醒", "bell", AgentReminderSettingsView.Build(notice => AgentReminderPreviewRequested?.Invoke(notice)),
+            keywords: "通知 声音 审批 额度");
+        var quota = AddPage("AI 额度", "gauge", new QuotaSettingsPanel(quotaAccounts, refreshQuotas, metricsFor, general.QuotaAppearance),
             keywords: "配额 用量 账户 DeepSeek WorkBuddy");
         var jiraIcon = PanelIcons.Jira("SettingsInk");
         jiraIcon.Margin = new Thickness(0, 0, 7, 0);
         Category("Jira", "", jiraIcon);
-        AddPage("基础配置", "\uE713", JiraSettings.Build(), keywords: "Jira 用户名 密码 连接");
+        AddPage("基础配置", "sliders-horizontal", JiraSettings.Build(), keywords: "Jira 用户名 密码 连接");
         var openJiraCreate = JiraSettings.ActionButton("打开建单", "\uE8A5");
         openJiraCreate.Click += (_, _) => OpenJiraCreateRequested?.Invoke();
-        AddPage("建单", "\uE8A5", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        AddPage("建单", "file-plus", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = new StackPanel { Children = { SettingsRows.Row("创建开发任务或子任务", openJiraCreate), new JiraFieldSettings(true) } } },
             keywords: "Jira 新建 工单 字段 默认值");
         var openJiraTasks = JiraSettings.ActionButton("打开任务列表", "\uE8A9");
         openJiraTasks.Click += (_, _) => OpenJiraTasksRequested?.Invoke();
-        AddPage("任务列表", "\uE8A9", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        AddPage("任务列表", "list-filter", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = new StackPanel { Children = { SettingsRows.Row("查询 Jira 任务", openJiraTasks), new JiraFieldSettings(false) } } },
             keywords: "Jira 搜索 筛选 开发人 工单 字段 默认值");
-        navigationTarget = sidebar;
-        var updates = AddPage("版本与更新", "\uE895", new ReleaseSettings(() => ExitRequested?.Invoke()), keywords: "下载 检查更新 安装");
+        navigationTarget = pinnedNavigation;
+        category = null;
+        var updates = AddPage("版本与更新", "refresh-cw", new ReleaseSettings(() => ExitRequested?.Invoke()), keywords: "下载 检查更新 安装");
         SettingsOverview.Build(overview,
             [
-                ("岛体外观", "切换主题，调整颜色、透明度和圆角。", "\uE8A9", "#87CFF4", appearance),
-                ("登录时启动", "管理 Windows 登录启动项。", "\uE7E8", "#A9C2E2", basics),
-                ("版本与更新", "查看当前版本和可用更新。", "\uE895", "#AEACF5", updates)
+                ("岛体外观", "切换主题，调整颜色、透明度和圆角。", "palette", appearance),
+                ("登录时启动", "管理 Windows 登录启动项。", "power", basics),
+                ("版本与更新", "查看当前版本和可用更新。", "refresh-cw", updates)
             ],
             [
-                ("待办与日历", "按日期管理任务，记录笔记和专注时长。", "\uE8EF", "#6CD8AE", todo),
-                ("数据源", "配置音乐、系统监控和设备电量。", "\uE90F", "#EF9BBE", data),
-                ("剪贴板与文件", "管理复制历史、快捷键和文件中转。", "\uE77F", "#F0C477", clipboard),
-                ("消息", "设置微信、企业微信、QQ 和邮箱通知。", "\uEA8F", "#84D597", messages),
-                ("AI 会话", "管理会话来源、岛上提醒和审批。", "\uE8BD", "#F5AB75", agent),
-                ("AI 额度", "配置账号、额度环和固定显示。", "\uE9D9", "#87CFF4", quota),
-                ("显示与设备", "设置设备电量及其显示方式。", "\uE850", "#93CCC8", batteries)
+                ("待办与日历", "按日期管理任务，记录笔记和专注时长。", "list-todo", todo),
+                ("数据源", "配置音乐、系统监控和设备电量。", "database", data),
+                ("剪贴板与文件", "管理复制历史、快捷键和文件中转。", "clipboard-list", clipboard),
+                ("消息", "设置微信、企业微信、QQ 和邮箱通知。", "message-circle", messages),
+                ("AI 会话", "管理会话来源、岛上提醒和审批。", "bot", agent),
+                ("AI 额度", "配置账号、额度环和固定显示。", "gauge", quota),
+                ("显示与设备", "设置设备电量及其显示方式。", "battery-charging", batteries)
             ]);
         var search = new TextBox { Margin = new Thickness(10, 10, 10, 7), ToolTip = "搜索设置（Ctrl+F）" };
         System.Windows.Automation.AutomationProperties.SetName(search, "搜索设置");
         var placeholder = new TextBlock { Text = "搜索设置", Foreground = SettingsRows.Muted,
             Margin = new Thickness(44, 3, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-        var magnifier = SettingsRows.Icon("\uE721", SettingsRows.Muted);
+        var magnifier = SettingsIcons.Create("search", SettingsRows.Muted, size: 16);
         magnifier.Margin = new Thickness(20, 3, 0, 0);
         magnifier.HorizontalAlignment = HorizontalAlignment.Left;
         magnifier.IsHitTestVisible = false;
@@ -280,6 +318,7 @@ internal sealed class SettingsWindow : Window
             }
             empty.Visibility = navigation.Any(item => item.Button.Visibility == Visibility.Visible)
                 ? Visibility.Collapsed : Visibility.Visible;
+            pinnedNavigation.Visibility = updates.Visibility;
         };
         PreviewKeyDown += (_, e) =>
         {
@@ -289,13 +328,25 @@ internal sealed class SettingsWindow : Window
                      navigation.FirstOrDefault(item => item.Button.Visibility == Visibility.Visible).Button is { } match)
             { match.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
         };
+        var railTitle = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 17, 12, 10),
+            Children = { new Border { Child = SettingsIcons.Create("settings-2", SettingsRows.Muted), Margin = new Thickness(0, 0, 8, 0) },
+                new TextBlock { Text = "Island 设置", FontSize = 17, FontWeight = FontWeights.SemiBold } } };
         var railContent = new DockPanel();
+        DockPanel.SetDock(railTitle, Dock.Top);
+        DockPanel.SetDock(pinnedNavigation, Dock.Bottom);
         DockPanel.SetDock(searchBox, Dock.Top);
+        railContent.Children.Add(railTitle);
+        railContent.Children.Add(pinnedNavigation);
         railContent.Children.Add(searchBox);
         railContent.Children.Add(new ScrollViewer { Content = sidebar, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        var rail = new Border { Width = 232, BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(1),
-            Margin = new Thickness(8), CornerRadius = new CornerRadius(12), Background = SettingsRows.Surface,
+        var rail = new Border { Width = 224, BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(0, 0, 0, 12), Background = SettingsRows.Surface,
             Child = railContent };
+        SizeChanged += (_, e) =>
+        {
+            rail.Width = e.NewSize.Width >= 900 ? 224 : 184;
+            page.Margin = e.NewSize.Width >= 900 ? new Thickness(26, 18, 18, 12) : new Thickness(14, 14, 10, 10);
+        };
         DockPanel.SetDock(rail, Dock.Left);
         Content = new DockPanel
         {

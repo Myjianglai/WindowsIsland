@@ -29,9 +29,10 @@ internal static class LocalAiDiscovery
         if (cursorCli is not null || IsRunning("Cursor") || File.Exists(Path.Combine(local, "Programs", "cursor", "Cursor.exe"))
             || File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Cursor", "Cursor.exe")))
             yield return new(Guid.NewGuid(), QuotaService.Cursor, "Cursor", "Purple", false, cursorCli ?? "");
+        if (WorkBuddySessions.Detected) yield return WorkBuddyUsage.LocalAccount;
     }
 
-    private static bool IsRunning(string name)
+    internal static bool IsRunning(string name)
     {
         var matches = Process.GetProcessesByName(name);
         foreach (var process in matches) process.Dispose();

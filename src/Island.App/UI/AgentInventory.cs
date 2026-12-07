@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Island.App.Persistence;
+using Island.App.Providers;
 
 namespace Island.App.UI;
 
@@ -11,7 +12,7 @@ internal sealed record AgentTool(string Id, string Name, string Directory, strin
     string? HookFile = null, string[]? Events = null)
 {
     public bool Detected => (HookFile is not null && File.Exists(Path.Combine(Directory, HookFile))) ||
-        DirectoryInfoExists() || AgentInventory.FindCommand(Command) is not null;
+        DirectoryInfoExists() || AgentInventory.FindCommand(Command) is not null || AgentInventory.DetectOtherInstallations(Id);
     private bool DirectoryInfoExists() => System.IO.Directory.Exists(Directory);
     public string PromptPath => Path.Combine(Directory, PromptFile);
 }
@@ -26,14 +27,14 @@ internal static class AgentInventory
     public static readonly AgentTool[] Tools =
     [
         new("Codex", "Codex", FromEnvironment("CODEX_HOME", ".codex"), "AGENTS.md", "codex", "hooks.json",
-            ["UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest"]),
+            ["UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest", "PreCompact"]),
         new("Claude", "Claude Code", FromEnvironment("CLAUDE_CONFIG_DIR", ".claude"), "CLAUDE.md", "claude", "settings.json",
-            ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest"]),
+            ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest", "PreCompact", "PreToolUse"]),
         new("Qwen", "Qwen Code", UnderHome(".qwen"), "QWEN.md", "qwen", "settings.json",
-            ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest"]),
+            ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest", "PreCompact", "PreToolUse"]),
         new("OpenCode", "OpenCode", Path.Combine(FromEnvironment("XDG_CONFIG_HOME", ".config"), "opencode"), "AGENTS.md", "opencode"),
         new("Copilot", "GitHub Copilot CLI", FromEnvironment("COPILOT_HOME", ".copilot"), "copilot-instructions.md", "copilot"),
-        new("WorkBuddy", "WorkBuddy", UnderHome(".workbuddy"), "CODEBUDDY.md", "workbuddy"),
+        new("WorkBuddy", "WorkBuddy", WorkBuddySessions.Roots.FirstOrDefault(Directory.Exists) ?? UnderHome(".workbuddy"), "CODEBUDDY.md", "workbuddy"),
         new("CodeBuddy", "CodeBuddy", UnderHome(".codebuddy"), "CODEBUDDY.md", "codebuddy"),
         new("Qoder", "Qoder", UnderHome(".qoder"), "AGENTS.md", "qoder"),
         new("Cursor", "Cursor", UnderHome(".cursor"), "", "cursor"),
@@ -48,6 +49,27 @@ internal static class AgentInventory
         new("Droid", "Droid", UnderHome(".factory"), "", "droid"),
         new("Pi", "pi", UnderHome(".pi/agent"), "", "pi")
     ];
+
+    internal static bool DetectOtherInstallations(string id)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return id switch
+        {
+            "WorkBuddy" => WorkBuddySessions.Detected || WorkBuddySessions.ProcessNames.Any(LocalAiDiscovery.IsRunning),
+            "Codex" => LocalAiDiscovery.IsRunning("Codex") || LocalAiDiscovery.FindCodex() is not null,
+            "Claude" => LocalAiDiscovery.IsRunning("Claude"),
+            "OpenCode" => Directory.Exists(Path.Combine(FromEnvironment("XDG_DATA_HOME", ".local/share"), "opencode"))
+                || LocalAiDiscovery.IsRunning("OpenCode"),
+            "Qoder" => Directory.Exists(Path.Combine(appData, "Qoder")) || Directory.Exists(Path.Combine(appData, "QoderCN"))
+                || LocalAiDiscovery.IsRunning("Qoder") || LocalAiDiscovery.IsRunning("QoderCN"),
+            "CodeBuddy" => Directory.Exists(Path.Combine(appData, "CodeBuddy"))
+                || LocalAiDiscovery.IsRunning("CodeBuddy") || LocalAiDiscovery.IsRunning("CodeBuddyCN"),
+            "Trae" => Directory.Exists(UnderHome(".trae")) || LocalAiDiscovery.IsRunning("Trae"),
+            "TraeCN" => Directory.Exists(Path.Combine(appData, "Trae CN")) || LocalAiDiscovery.IsRunning("Trae CN"),
+            "Cursor" => LocalAiDiscovery.IsRunning("Cursor"),
+            _ => false
+        };
+    }
 
     public static string? FindCommand(string name)
     {

@@ -55,7 +55,7 @@ internal sealed class IslandWindow : Window
     private bool _avoided;
     private bool _fullscreen;
     private bool _maximizedStrip;
-    private Dictionary<(Guid, string), double> _lastUsed = new();
+    private Dictionary<(Guid, string), (double Used, DateTimeOffset? Reset)> _lastUsed = new();
     private IslandEvent? _banner;
     private TextBlock? _compactLyrics;
     private TextBlock? _compactMetrics;
@@ -81,6 +81,7 @@ internal sealed class IslandWindow : Window
     public bool IsDragging => _surface.IsMouseCaptured || _tabs.IsEditing;
     public bool IsEditingTodo => _tabs.IsEditingTodo;
     public void OpenClipboard() => _tabs.OpenClipboard();
+    public void OpenClipboardPopup(IntPtr pasteTarget) => _tabs.OpenClipboardPopup(pasteTarget);
     public bool OpenPage(IslandPage page) => _tabs.OpenPage(page);
     public void OpenJiraTasksWindow() => _tabs.OpenJiraTasksWindow();
     public void JoinCurrentMeeting() => _tabs.JoinCurrentMeeting();
@@ -90,6 +91,8 @@ internal sealed class IslandWindow : Window
     private IslandEvent? _messageDemo;
     public bool HasMessagePreview => _messageDemo is not null || _tabs.CanShowMessages && _tabs.Activity.Latest is not null;
     public bool IsMessageBannerHovered => _messageBanner.Child?.IsMouseOver == true;
+    public bool IsAgentNoticeHovered => _surface.IsMouseOver || IsMessageBannerHovered;
+    public event Action<bool>? AgentNoticeDismissRequested;
     public event Action<IslandEvent>? MessageDemoRequested;
     public void RequestMessageDemo(IslandEvent sample) => MessageDemoRequested?.Invoke(sample);
     public void SetMessageDemo(IslandEvent? sample) => _messageDemo = sample;
@@ -97,10 +100,11 @@ internal sealed class IslandWindow : Window
     public int RunningAgentCount => _tabs.Activity.Running.Length;
     public bool IsApprovalVisible => IsVisible && !IsAvoided && _state == IslandState.Expanded &&
         _tabs.IsAgentPage && HasAgentApproval;
+    public bool CanUseApprovalShortcut => IsApprovalVisible && _tabs.Activity.HasSingleApproval;
     public void OpenAgentPage() => _tabs.OpenAgentPage();
     public void DecideApproval(string decision)
     {
-        if (IsApprovalVisible) _tabs.Activity.DecideLatest(decision);
+        if (CanUseApprovalShortcut) _tabs.Activity.DecideSingleApproval(decision);
     }
     public event Action? MessagePreviewChanged;
     public event Action? AllMessagesRequested;
@@ -112,7 +116,9 @@ internal sealed class IslandWindow : Window
 
     public void CheckAgentActivity(Func<IslandEvent, bool> publish, bool restoring = false)
     {
-        _tabs.Activity.Poll(publish, restoring, _state == IslandState.Compact && _activeAgent is not null);
+        if (_state == IslandState.Expanded && _tabs.IsAgentPage) _tabs.Activity.MarkAgentRemindersSeen();
+        _tabs.Activity.Poll(publish, restoring, _state == IslandState.Compact && _activeAgent is not null,
+            canShowApprovals: IsVisible && !IsAvoided && _tabs.CanShowAgent);
         var running = _tabs.Activity.CompactRunning;
         (string Title, string Source, string State, int Count)? next = ActivityPanel.Options.Compact && running.Length > 0
             ? (running[0].Title, running[0].Source, running[0].State, running.Length) : null;
@@ -204,8 +210,9 @@ internal sealed class IslandWindow : Window
         _tabs.TodoItemsChanged += () => UpdateTodoPreview(DateTimeOffset.Now);
         _tabs.ShelfChanged += () =>
         {
-            if (_preferences.CompactShelfCount) RefreshCompact();
+            if (_tabs.HasShelf) RefreshCompact();
         };
+        _tabs.ShelfAvailabilityChanged += RefreshCompact;
         _surface = new Border
         {
             Width = StripLength,
@@ -400,31 +407,39 @@ internal sealed class IslandWindow : Window
         }
     }
 
-    public IslandEvent? SetQuota(QuotaSnapshot snapshot)
+    public IReadOnlyList<IslandEvent> SetQuota(QuotaSnapshot snapshot)
     {
         _tabs.SetQuota(snapshot);
         _pinned = snapshot.Accounts.Where(account => account.Pinned).Take(3).ToArray();
         RefreshCompact();
-        var used = new Dictionary<(Guid, string), double>();
-        (QuotaAccountStatus Account, QuotaMetric Metric, int Threshold)? warning = null;
-        foreach (var account in _pinned.Where(account => account.Id != Guid.Empty))
+        var used = new Dictionary<(Guid, string), (double Used, DateTimeOffset? Reset)>();
+        var alerts = new List<IslandEvent>();
+        int threshold = AgentReminders.Options.QuotaPercent;
+        foreach (var account in snapshot.Accounts.Where(account => account.Id != Guid.Empty &&
+            account.Service is "Codex" or "Claude" or "Claude Code"))
         {
             foreach (var metric in account.Metrics ?? [])
             {
-                if (metric.Used is not { } current) continue;
                 var key = (account.Id, metric.Key);
-                used[key] = current;
-                if (!_lastUsed.TryGetValue(key, out double previous)) continue;
-                int threshold = current >= 90 && previous < 90 ? 90 : current >= 70 && previous < 70 ? 70 : 0;
-                if (threshold > (warning?.Threshold ?? 0))
-                    warning = (account, metric, threshold);
+                if (metric.Used is not { } current)
+                {
+                    if (_lastUsed.TryGetValue(key, out var last)) used[key] = last;
+                    continue;
+                }
+                used[key] = (current, metric.Reset);
+                if (threshold <= 0 || !_lastUsed.TryGetValue(key, out var previous)) continue;
+                bool reset = previous.Used >= threshold && current < threshold &&
+                    previous.Reset is { } before && metric.Reset is { } after && after > before;
+                var kind = reset ? AgentNoticeKind.QuotaReset
+                    : previous.Used < threshold && current >= threshold ? AgentNoticeKind.QuotaLow : (AgentNoticeKind?)null;
+                if (kind is null) continue;
+                AgentReminderAudio.Play(kind.Value);
+                if (AgentReminders.ShowOnIsland(kind.Value))
+                    alerts.Add(AgentReminders.Create(kind.Value, account.Service, $"{account.Name} · {metric.Label}", $"已使用 {current:0.#}%"));
             }
         }
         _lastUsed = used;
-        return _preferences.QuotaWarnings && warning is { } notice
-            ? new IslandEvent("AI 额度", IslandEventType.Notification, $"{notice.Account.Name} 已使用 {notice.Metric.Used:0.#}%",
-                $"{notice.Metric.Label} · {notice.Threshold}% 阈值", timeout: TimeSpan.FromSeconds(5))
-            : null;
+        return alerts;
     }
 
     private Border MessageCardHost(bool single) => new()
@@ -453,14 +468,16 @@ internal sealed class IslandWindow : Window
         _banner = message;
         bool showMessageBanner = !_avoided && !_fullscreen && state == IslandState.MessagePreview &&
             ActivityPanel.Options.Reminder == MessageReminder.Banner;
-        var visualState = _avoided || showMessageBanner ? IslandState.Compact : state;
+        bool showAgentBelow = !_avoided && !_fullscreen && state == IslandState.Banner && message?.AgentNotice is not null &&
+            _edge == DockEdge.Top && AgentReminders.Options.Appearance.BelowNotch;
+        var visualState = _avoided || showMessageBanner || showAgentBelow ? IslandState.Compact : state;
         bool closing = visualState == IslandState.Compact && previousState == IslandState.Expanded;
         bool opening = visualState == IslandState.Expanded && previousState != IslandState.Expanded;
         _awaitingCollapse = visualState == IslandState.Compact && (closing || _displayCompletion is not null);
         var motion = opening || closing
             ? IslandMotionTiming.For(_preferences.Motion, opening, SystemParameters.ClientAreaAnimation)
             : new IslandMotionTiming(150, 150, 120, 0, 0, 0);
-        if (!showMessageBanner) _messageBanner.IsOpen = false;
+        if (!showMessageBanner && !showAgentBelow) _messageBanner.IsOpen = false;
         if (visualState != IslandState.Expanded || previousState != IslandState.Expanded || !_tabs.IsWebPage)
             _tabs.Xiaohongshu.SetPanelReady(false);
         if (visualState == IslandState.Expanded && previousState == IslandState.Compact)
@@ -513,6 +530,7 @@ internal sealed class IslandWindow : Window
         var (width, height) = visualState switch
         {
             IslandState.Expanded => (panelWidth, panelHeight),
+            IslandState.Banner when message?.AgentNotice is not null => AgentNoticeSize(message),
             IslandState.Banner => (390d, 144d),
             IslandState.MessagePreview => (Math.Min(ActivityPanel.Options.Reminder == MessageReminder.Banner ? 395 : 495, panelWidth),
                 ActivityPanel.Options.Reminder == MessageReminder.Panel && _tabs.Activity.PreviewMessageCount > 1 ? 210d : 138d),
@@ -569,6 +587,7 @@ internal sealed class IslandWindow : Window
             {
                 IslandState.Expanded => _tabs,
                 IslandState.MessagePreview => MessageCardHost(false),
+                _ when message?.AgentNotice is not null => BuildAgentNotice(message),
                 _ => BannerContent(message!)
             };
             if (visualState == IslandState.Expanded)
@@ -582,6 +601,17 @@ internal sealed class IslandWindow : Window
                 if (opening && motion.Fade > 0) FadeContent(_tabs, true, motion.Fade, motion.Reveal);
                 else { _tabs.BeginAnimation(OpacityProperty, null); _tabs.Opacity = 1; }
             }
+        }
+        if (showAgentBelow && message is not null)
+        {
+            var (noticeWidth, noticeHeight) = AgentNoticeSize(message);
+            _messageBanner.PlacementTarget = _surface;
+            _messageBanner.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            var host = new Border { Width = noticeWidth, MinHeight = noticeHeight,
+                Padding = new Thickness(0, 0, 0, 3), Child = BuildAgentNotice(message) };
+            host.Resources.MergedDictionaries.Add(Resources);
+            _messageBanner.Child = host;
+            _messageBanner.IsOpen = true;
         }
         if (showMessageBanner)
         {
@@ -767,7 +797,7 @@ internal sealed class IslandWindow : Window
                 }
             }
         }
-        if (_preferences.CompactShelfCount && _tabs.HasShelf && _tabs.ShelfCount > 0)
+        if (_tabs.HasShelf && _tabs.ShelfCount > 0)
         {
             var label = ExpandedTabs.Label($"{_tabs.ShelfCount} 个文件", 10, IslandTheme.Muted);
             label.VerticalAlignment = VerticalAlignment.Center;
@@ -1066,6 +1096,27 @@ internal sealed class IslandWindow : Window
         if (completed is not null) fade.Completed += (_, _) => completed();
         content.BeginAnimation(OpacityProperty, fade);
     }
+
+    private static (double Width, double Height) AgentNoticeSize(IslandEvent message)
+    {
+        var appearance = AgentReminders.Options.Appearance;
+        double width = appearance.Style switch { AgentNoticeStyle.Compact => 320, AgentNoticeStyle.Wings => 445, _ => 385 };
+        var detail = message.AgentNotice?.Detail;
+        int lines = message.AgentNotice?.Kind == AgentNoticeKind.Approval ? appearance.CommandLines :
+            appearance.MessageLines > 0 ? appearance.MessageLines : 12;
+        double contentHeight = string.IsNullOrEmpty(detail) ? 0 : 19 * Math.Clamp(
+            Math.Min(lines, Math.Max(1, detail.Length / 39 + detail.Count(ch => ch == '\n') + 1)), 1, 12);
+        return (width, Math.Min(310, 72 + contentHeight + (message.AgentNotice is { Kind: AgentNoticeKind.Approval, Preview: true } ? 36 : 0)));
+    }
+
+    private FrameworkElement BuildAgentNotice(IslandEvent message) => AgentNoticeCard.Build(message,
+        async () =>
+        {
+            var action = message.AgentNotice?.Open;
+            bool openPage = !AgentReminders.Options.Appearance.OpenSession || action is null;
+            AgentNoticeDismissRequested?.Invoke(openPage);
+            if (!openPage && action is not null) await action.ExecuteAsync(default);
+        }, () => AgentNoticeDismissRequested?.Invoke(false));
 
     private static FrameworkElement BannerContent(IslandEvent message)
     {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,12 +30,17 @@ internal sealed class IslandPresenter
     private bool _messageDemo;
     public event Action<bool>? ApprovalVisibilityChanged;
     private bool _approvalVisible;
+    private readonly Queue<IslandEvent> _agentNotices = new();
+    private IslandEvent? _activeAgentNotice;
+    private TimeSpan _agentNoticeElapsed;
+    private long _agentNoticeTick;
 
     public void OpenClipboard()
     {
         if (!ClipboardSettings.Options.Separate)
         {
             if (_view.IsAvoided || _state is IslandState.Banner or IslandState.MessagePreview) return;
+            if (!_view.IsVisible) _view.Show();
             _shortcutOpened = Stopwatch.GetTimestamp();
             ChangeState(IslandState.Expanded);
         }
@@ -63,10 +69,23 @@ internal sealed class IslandPresenter
         _pointer.Tick += (_, _) =>
         {
             CheckPointer();
-            bool visible = _view.IsApprovalVisible;
+            TickAgentNotices();
+            bool visible = _view.CanUseApprovalShortcut;
             if (_approvalVisible == visible) return;
             _approvalVisible = visible;
             ApprovalVisibilityChanged?.Invoke(visible);
+        };
+        _view.AgentNoticeDismissRequested += openPage =>
+        {
+            if (_activeAgentNotice is null || _state != IslandState.Banner) return;
+            _activeAgentNotice = null;
+            if (openPage)
+            {
+                _shortcutOpened = Stopwatch.GetTimestamp();
+                ChangeState(IslandState.Expanded);
+                _view.OpenAgentPage();
+            }
+            else ChangeState(IslandState.Compact);
         };
         _view.MessagePreviewChanged += () =>
         {
@@ -122,7 +141,7 @@ internal sealed class IslandPresenter
                 }
                 if (message.Type == IslandEventType.Quota)
                 {
-                    if (_view.SetQuota(message.Quota ?? new QuotaSnapshot([])) is { } warning)
+                    foreach (var warning in _view.SetQuota(message.Quota ?? new QuotaSnapshot([])))
                         events.TryPublish(warning);
                     continue;
                 }
@@ -150,7 +169,7 @@ internal sealed class IslandPresenter
                     }
                     continue;
                 }
-                if (message.Title == "待确认" && message.Source is "Codex" or "Claude" or "Qwen" &&
+                if (message.AgentNotice is { Kind: AgentNoticeKind.Approval, Preview: false } &&
                     _view.HasAgentApproval && !_view.IsAvoided && !_view.IsDragging)
                 {
                     _shortcutOpened = Stopwatch.GetTimestamp();
@@ -158,7 +177,20 @@ internal sealed class IslandPresenter
                     _view.OpenAgentPage();
                     continue;
                 }
-                while (_view.IsEditingTodo)
+                if (message.AgentNotice is { } agentNotice)
+                {
+                    if (agentNotice.Preview && !_view.IsVisible) _view.Show();
+                    if (agentNotice.Preview && _activeAgentNotice is not null)
+                    {
+                        _activeAgentNotice = null;
+                        ChangeState(IslandState.Compact);
+                    }
+                    if (_agentNotices.Count == 12) _agentNotices.Dequeue();
+                    _agentNotices.Enqueue(message);
+                    TickAgentNotices();
+                    continue;
+                }
+                while (_view.IsEditingTodo || _view.IsApprovalVisible)
                     await Task.Delay(120, cancellationToken);
                 ChangeState(IslandState.Banner, message);
                 await Task.Delay(message.Timeout, cancellationToken);
@@ -177,6 +209,26 @@ internal sealed class IslandPresenter
             _agent.Stop();
             _agent.Tick -= agent;
         }
+    }
+
+    private void TickAgentNotices()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (_activeAgentNotice is { } active)
+        {
+            if (!AgentReminders.Options.Appearance.HoverHold || !_view.IsAgentNoticeHovered)
+                _agentNoticeElapsed += Stopwatch.GetElapsedTime(_agentNoticeTick, now);
+            _agentNoticeTick = now;
+            if (active.AgentNotice?.UntilSeen == true || _agentNoticeElapsed < active.Timeout) return;
+            _activeAgentNotice = null;
+            ChangeState(IslandState.Compact);
+        }
+        if (_state == IslandState.Banner || _view.IsAvoided || !_view.IsVisible || _view.IsEditingTodo ||
+            _view.IsApprovalVisible || !_agentNotices.TryDequeue(out var next)) return;
+        ChangeState(IslandState.Banner, next);
+        _activeAgentNotice = next;
+        _agentNoticeElapsed = TimeSpan.Zero;
+        _agentNoticeTick = now;
     }
 
     private void CheckPointer()
@@ -233,6 +285,11 @@ internal sealed class IslandPresenter
 
     private void ChangeState(IslandState state, IslandEvent? message = null)
     {
+        if (_activeAgentNotice is { } previous && previous != message)
+        {
+            if (previous.AgentNotice?.UntilSeen == true && _agentNotices.Count < 12) _agentNotices.Enqueue(previous);
+            _activeAgentNotice = null;
+        }
         if (state is IslandState.Expanded or IslandState.Banner) ClearMessageDemo();
         _state = state;
         _outsideSince = null;

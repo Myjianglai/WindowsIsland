@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Island</AssemblyName>
-    <Version>0.5.4</Version>
+    <Version>0.5.5</Version>
     <ApplicationIcon>Assets/Island.ico</ApplicationIcon>
     <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
   </PropertyGroup>
@@ -22,5 +22,6 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <ProjectReference Include="../Island.Core/Island.Core.csproj" />
     <EmbeddedResource Include="Licenses/BrimDeck-Apache-2.0.txt" LogicalName="Island.BrimDeckLicense" />
+    <EmbeddedResource Include="Licenses/Lucide.txt" LogicalName="Island.LucideLicense" />
   </ItemGroup>
 </Project>

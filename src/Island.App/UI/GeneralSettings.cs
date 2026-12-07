@@ -62,7 +62,6 @@ internal sealed class GeneralSettings : ScrollViewer
         var compactMusic = Check(settings.ShowCompactMusic);
         var compactClock = Check(settings.CompactClock);
         var compactDevices = Check(settings.CompactDevices);
-        var compactShelfCount = Check(settings.CompactShelfCount);
         var compactTodo = Check(settings.CompactTodo);
         SettingsRows.Section(compact, "收起样式");
         var shapeOrder = new[] { IslandShape.Notch, IslandShape.Capsule, IslandShape.Indicator };
@@ -87,7 +86,7 @@ internal sealed class GeneralSettings : ScrollViewer
         var contentOptions = new Dictionary<NotchItem, (string Title, CheckBox Toggle)>
         {
             [NotchItem.Quotas] = ("配额环", compactQuotas), [NotchItem.Music] = ("正在播放的音乐", compactMusic),
-            [NotchItem.System] = ("系统监控", compactSystem), [NotchItem.Shelf] = ("文件中转", compactShelfCount),
+            [NotchItem.System] = ("系统监控", compactSystem),
             [NotchItem.Devices] = ("设备与电脑电量", compactDevices), [NotchItem.Clock] = ("时间", compactClock),
             [NotchItem.Todo] = ("待办提醒", compactTodo)
         };
@@ -97,7 +96,8 @@ internal sealed class GeneralSettings : ScrollViewer
             compactOrder.Children.Clear();
             foreach (var item in notchOrder)
             {
-                var (title, toggle) = contentOptions[item];
+                if (!contentOptions.TryGetValue(item, out var option)) continue;
+                var (title, toggle) = option;
                 compactOrder.Children.Add(AppearanceSettings.OrderRow(title, toggle, item, notchOrder, BuildNotchRows,
                     () => shape == IslandShape.Notch));
             }
@@ -127,7 +127,6 @@ internal sealed class GeneralSettings : ScrollViewer
         compact.Children.Add(SettingsRows.Row("极简模式", minimal));
 
         var ringInitial = Check(settings.RingInitial);
-        var quotaWarnings = Check(settings.QuotaWarnings);
         bool showRemaining = settings.ShowRemaining;
         var quotaChart = settings.ExpandedQuotaChart;
         var preview = new ComboBox { ItemsSource = new[] { "不显示文字", "歌名", "当前歌词" },
@@ -139,8 +138,6 @@ internal sealed class GeneralSettings : ScrollViewer
         compactContent.Children.Add(SettingsRows.Row("预览文字", preview));
         compactContent.Children.Add(SettingsRows.Row("显示专辑封面", cover));
         compactContent.Children.Add(SettingsRows.Row("显示律动条", rhythm));
-        SettingsRows.Section(QuotaAppearance, "提示");
-        QuotaAppearance.Children.Add(SettingsRows.Row("额度达到 70%／90% 时提醒", quotaWarnings));
         SettingsRows.Section(QuotaAppearance, "配额显示");
         bool useMultipleRings = settings.MultipleRings;
         var ringChoices = SettingsRows.Choices(useMultipleRings ? 1 : 0, index => { useMultipleRings = index == 1; QueueApply(); }, "单环", "多环");
@@ -202,7 +199,8 @@ internal sealed class GeneralSettings : ScrollViewer
         {
             pageList.Children.Clear();
             foreach (var page in pages)
-                pageList.Children.Add(AppearanceSettings.OrderRow("显示" + PageLabel(page), pageToggles[page], page, pages, BuildPages));
+                if (page != IslandPage.Shelf)
+                    pageList.Children.Add(AppearanceSettings.OrderRow("显示" + PageLabel(page), pageToggles[page], page, pages, BuildPages));
         }
         BuildPages();
         SettingsRows.Section(expanded, "通用");
@@ -233,7 +231,6 @@ internal sealed class GeneralSettings : ScrollViewer
             compactMusic.IsChecked = defaults.ShowCompactMusic;
             compactClock.IsChecked = defaults.CompactClock;
             compactDevices.IsChecked = defaults.CompactDevices;
-            compactShelfCount.IsChecked = defaults.CompactShelfCount;
             compactTodo.IsChecked = defaults.CompactTodo;
             cover.IsChecked = defaults.ShowMusicCover;
             rhythm.IsChecked = defaults.ShowMusicRhythm;
@@ -257,7 +254,6 @@ internal sealed class GeneralSettings : ScrollViewer
         }));
         QuotaAppearance.Children.Insert(0, SettingsRows.ResetButton(() =>
         {
-            quotaWarnings.IsChecked = defaults.QuotaWarnings;
             ringInitial.IsChecked = defaults.RingInitial;
             SettingsRows.SelectChoice(ringChoices, defaults.MultipleRings ? 1 : 0);
             SettingsRows.SelectChoice(quotaChoices, defaults.ShowRemaining ? 1 : 0);
@@ -326,7 +322,7 @@ internal sealed class GeneralSettings : ScrollViewer
 
         foreach (var toggle in contentOptions.Values.Select(option => option.Toggle).Concat(pageToggles.Values)
             .Concat(new[] { oled, minimal, autoWidth, cover, rhythm, autoLyrics, generalLyrics, rightClick, taskbar,
-                topmost, fullscreen, maximized, quotaWarnings, ringInitial }))
+                topmost, fullscreen, maximized, ringInitial }))
         {
             toggle.Checked += (_, _) => QueueApply();
             toggle.Unchecked += (_, _) => QueueApply();
@@ -351,10 +347,10 @@ internal sealed class GeneralSettings : ScrollViewer
                 InTaskbar = taskbar.IsChecked == true, AlwaysOnTop = topmost.IsChecked == true,
                 HideForFullscreen = fullscreen.IsChecked == true, IndicatorWhenMaximized = maximized.IsChecked == true,
                 CompactClock = compactClock.IsChecked == true,
-                QuotaWarnings = quotaWarnings.IsChecked == true, MultipleRings = useMultipleRings,
+                MultipleRings = useMultipleRings,
                 RingInitial = ringInitial.IsChecked == true, ShowRemaining = showRemaining,
                 ExpandedQuotaChart = quotaChart,
-                CompactDevices = compactDevices.IsChecked == true, CompactShelfCount = compactShelfCount.IsChecked == true,
+                CompactDevices = compactDevices.IsChecked == true,
                 CompactBatteryDevices = _batterySettings.Selection,
                 ExpandedBatteryHidden = _batterySettings.ExpandedHidden,
                 CompactBatteryNumbers = _batterySettings.ShowNumbers,

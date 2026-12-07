@@ -54,6 +54,8 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                 lastRefresh = refreshVersion;
             }
             var accounts = store.Load();
+            if (WorkBuddySessions.Detected && accounts.All(account => account.Service != QuotaService.WorkBuddy))
+                accounts.Add(WorkBuddyUsage.LocalAccount);
             foreach (var deleted in cache.Keys.Except(accounts.Select(account => account.Id)).ToArray())
             {
                 cache.Remove(deleted);
@@ -63,13 +65,13 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
             var now = DateTimeOffset.UtcNow;
             var pending = accounts.Select(async account =>
             {
-                var network = account.Service is QuotaService.Codex or QuotaService.DeepSeek or QuotaService.Cursor;
-                if (network && cache.TryGetValue(account.Id, out var item) && item.Account == account && item.NextRefresh > now)
+                var cached = account.Service is QuotaService.Codex or QuotaService.DeepSeek or QuotaService.Cursor or QuotaService.WorkBuddy;
+                if (cached && cache.TryGetValue(account.Id, out var item) && item.Account == account && item.NextRefresh > now)
                 {
                     return item;
                 }
                 return new CachedResult(account, await LoadStatusAsync(account, now, cancellationToken),
-                    now.AddMinutes(5));
+                    now.AddSeconds(account.Service == QuotaService.WorkBuddy ? 30 : 300));
             }).ToArray();
             var results = await Task.WhenAll(pending);
             foreach (var result in results)
@@ -105,9 +107,8 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                 QuotaService.DeepSeek => await DeepSeekAsync(account, cancellationToken),
                 QuotaService.Codex => await CodexQuotaClient.ReadAsync(account, now, cancellationToken),
                 QuotaService.Cursor => await LocalAiDiscovery.CursorStatusAsync(account, cancellationToken),
-                _ => account.ManualCredits is { } credits
-                    ? Status(account, $"{credits:G} 积分", $"剩余积分 {credits:G}（手动录入）")
-                    : Status(account, "未知", "剩余积分未知，可从客户端查看后手动录入")
+                QuotaService.WorkBuddy => await Task.Run(() => WorkBuddyUsage.Read(account, now, cancellationToken), cancellationToken),
+                _ => Status(account, "未知", "暂时无法读取额度")
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

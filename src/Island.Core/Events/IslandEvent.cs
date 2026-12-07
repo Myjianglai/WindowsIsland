@@ -48,6 +48,9 @@ public sealed record SystemMetrics(double? Cpu, uint? Memory, double? Download, 
     double? UploadTotal = null, int? BatteryPercent = null, bool Charging = false);
 public sealed record DeviceBattery(string Name, string Level, bool Low, int? Percent = null, string? Connection = null);
 
+public enum AgentNoticeKind { Approval, Question, YourTurn, Done, Error, Started, Ack, Compact, Idle, QuotaLow, QuotaReset, Multiple }
+public sealed record AgentNotice(AgentNoticeKind Kind, string? Detail, bool UntilSeen, IslandAction? Open, bool Preview);
+
 /// <summary>供界面消费的事件快照，图标键由界面解析为资源。</summary>
 public sealed class IslandEvent
 {
@@ -63,7 +66,8 @@ public sealed class IslandEvent
         ClipboardSnapshot? clipboard = null,
         QuotaSnapshot? quota = null,
         SystemMetrics? metrics = null,
-        IReadOnlyList<DeviceBattery>? devices = null)
+        IReadOnlyList<DeviceBattery>? devices = null,
+        AgentNotice? agentNotice = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
@@ -83,6 +87,7 @@ public sealed class IslandEvent
         Quota = quota;
         Metrics = metrics;
         Devices = devices;
+        AgentNotice = agentNotice;
     }
 
     public string Source { get; }
@@ -97,4 +102,5 @@ public sealed class IslandEvent
     public QuotaSnapshot? Quota { get; }
     public SystemMetrics? Metrics { get; }
     public IReadOnlyList<DeviceBattery>? Devices { get; }
+    public AgentNotice? AgentNotice { get; }
 }

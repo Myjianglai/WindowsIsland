@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -27,13 +28,15 @@ internal sealed record ActivityOptions(bool Enabled = true, bool Codex = true, b
     bool Qq = true, bool WeChat = true, bool WeChatPreview = false, bool Mail = true, bool WeCom = true,
     bool Qwen = true, bool ApprovalInForeground = true, bool ReplyMarkers = false,
     string[]? ExtraChats = null, MessageReminder Reminder = MessageReminder.Panel, bool CopyVerificationCode = true,
-    bool ClearOpenedMessage = true, Dictionary<string, bool>? MessageDetails = null);
+    bool ClearOpenedMessage = true, Dictionary<string, bool>? MessageDetails = null, bool WorkBuddy = true,
+    string[]? ApprovalAgents = null);
 
 internal sealed record AgentActivity(string Id, string Source, string Title, string State, string Detail,
     string Request, DateTimeOffset Time, string? Model = null, string? Tool = null, string? Prompt = null,
     bool Archived = false, string? Workspace = null, string? WindowKey = null, string? HostPath = null,
     int HostPid = 0, string? Answer = null, string? Effort = null, string? Permission = null,
-    string? TranscriptPath = null, string? ReplyMarker = null);
+    string? TranscriptPath = null, string? ReplyMarker = null, bool WorkBuddyGlobal = false,
+    int ApprovalVersion = 0, bool ApprovalDetailOmitted = false, string? HookEvent = null);
 
 internal sealed partial class ActivityPanel
 {
@@ -76,6 +79,8 @@ internal sealed partial class ActivityPanel
     }
     private DateTimeOffset _lastHeartbeat;
     private DateTimeOffset _lastModelRefresh;
+    private DateTimeOffset _lastWorkBuddyPoll;
+    private Task<AgentActivity[]?>? _workBuddyPoll;
     private bool _showArchived;
     public static ActivityOptions Options { get; private set; } = Load();
     public static event Action? SettingsChanged;
@@ -85,18 +90,29 @@ internal sealed partial class ActivityPanel
     {
         QuotaSummary.Children.Clear();
         var accounts = snapshot.Accounts.Where(x => x.Service is "Codex" or "Claude" or "Claude Code")
-            .OrderByDescending(x => x.Pinned);
-        foreach (var account in accounts.Take(3))
+            .OrderByDescending(x => x.Pinned).Take(3);
+        var workBuddy = snapshot.Accounts.FirstOrDefault(x => x.Service == "WorkBuddy" && x.Summary != "未知");
+        foreach (var account in workBuddy is null ? accounts : accounts.Append(workBuddy))
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0) };
-            row.Children.Add(QuotaDisplay.Badge(account, preferences));
+            row.Children.Add(SourceIcon(account.Service));
+            if (account.Service == "WorkBuddy")
+            {
+                var label = ExpandedTabs.Label(account.Summary, 12);
+                label.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(label);
+                row.ToolTip = string.Join(Environment.NewLine, account.Details);
+            }
+            else row.Children.Add(QuotaDisplay.Badge(account, preferences));
             if (account.Metrics is { Count: > 0 } metrics)
             {
+                bool first = true;
                 foreach (var metric in metrics.Where(x => x.Used.HasValue).Take(2))
                 {
                     var percent = QuotaDisplay.Value(metric.Used, preferences.ShowRemaining);
                     var label = ExpandedTabs.Label($"{percent:0.#}%", 12,
-                        row.Children.Count == 1 ? IslandTheme.Account(account.Color) : IslandTheme.Muted);
+                        first ? IslandTheme.Account(account.Color) : IslandTheme.Muted);
+                    first = false;
                     label.ToolTip = $"{metric.Label} · {QuotaDisplay.Describe(percent, preferences.ShowRemaining)}";
                     label.Margin = new Thickness(3, 0, 2, 0);
                     label.VerticalAlignment = VerticalAlignment.Center;
@@ -116,10 +132,12 @@ internal sealed partial class ActivityPanel
         .OrderByDescending(item => item.Time).ToArray();
 
     private static bool IsActiveInCompact(AgentActivity item) =>
-        !item.Archived && (item.State == "待确认" || item.State == "运行中" && item.ReplyMarker != "…");
+        !item.Archived && (item.State == "待确认" || item.State == "运行中" && item.ReplyMarker != "…" &&
+            (item.HookEvent != "UserPromptSubmit" || AgentReminders.Options.Started != AgentStartedNotice.Off));
 
     public ActivityPanel()
     {
+        UpgradeInstalledHook();
         try
         {
             var saved = LocalDataStore.ReadProtected<AgentActivity[]>("agent-sessions.bin") ?? [];
@@ -134,6 +152,7 @@ internal sealed partial class ActivityPanel
         RenderMessages();
         SettingsChanged += () =>
         {
+            PruneApprovals();
             bool detailsChanged = false;
             for (int index = 0; index < _history.Count; index++)
             {
@@ -149,6 +168,20 @@ internal sealed partial class ActivityPanel
             RenderMessages();
             if (detailsChanged) MessageDetailsChanged?.Invoke();
         };
+        bool approvalAlerts = AgentReminders.Rule(AgentNoticeKind.Approval).Island;
+        AgentReminders.Changed += () =>
+        {
+            bool changed = AgentReminders.Rule(AgentNoticeKind.Approval).Island;
+            if (changed != approvalAlerts)
+            {
+                approvalAlerts = changed;
+                try { LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options)); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                { Trace.TraceWarning("Could not refresh Agent approval routing."); }
+                PruneApprovals();
+            }
+            Render();
+        };
     }
 
     private static ActivityOptions Load()
@@ -159,13 +192,14 @@ internal sealed partial class ActivityPanel
 
     private static bool SourceEnabled(string source) => source switch
     {
-        "Codex" => Options.Codex, "Claude" => Options.Claude, "Qwen" => Options.Qwen, _ => false
+        "Codex" => Options.Codex, "Claude" => Options.Claude, "Qwen" => Options.Qwen,
+        "WorkBuddy" => Options.WorkBuddy, _ => false
     };
     private static bool Visible(AgentActivity x) => Options.Enabled && SourceEnabled(x.Source);
 
     private void SaveSessions()
     {
-        var history = _sessions.Values.Select(entry => entry with { Detail = "", Request = "", Prompt = null, Answer = null,
+        var history = _sessions.Values.Where(entry => entry.Source != "WorkBuddy").Select(entry => entry with { Detail = "", Request = "", Prompt = null, Answer = null,
             State = entry.State == "待确认" ? "请查看终端" : entry.State }).ToArray();
         LocalDataStore.WriteProtected("agent-sessions.bin", history);
     }
@@ -234,14 +268,24 @@ internal sealed partial class ActivityPanel
         return item.Title;
     }
 
-    public void Poll(Func<IslandEvent, bool> publish, bool restoring = false, bool showingCompactAgent = false)
+    public void Poll(Func<IslandEvent, bool> publish, bool restoring = false, bool showingCompactAgent = false,
+        bool canShowApprovals = true)
     {
+        var reminders = new List<IslandEvent>();
+        bool QueueReminder(IslandEvent reminder) { reminders.Add(reminder); return true; }
         try
         {
             bool expired = RemoveExpiredSessions();
-            if (RefreshCodexTitles() || expired) Render();
+            expired |= PruneApprovals();
+            bool workBuddyChanged = RefreshWorkBuddy(QueueReminder);
+            if (RefreshCodexTitles() || expired || workBuddyChanged) Render();
             Directory.CreateDirectory(Folder);
-            if (Options is { Enabled: true, Approval: true } &&
+            if ((!canShowApprovals || Options is not { Enabled: true, Approval: true }) && _lastHeartbeat != default)
+            {
+                File.Delete(Path.Combine(Folder, "heartbeat"));
+                _lastHeartbeat = default;
+            }
+            if (canShowApprovals && Options is { Enabled: true, Approval: true } &&
                 DateTimeOffset.UtcNow - _lastHeartbeat >= TimeSpan.FromSeconds(2))
             {
                 LocalDataStore.WriteAtomic(Path.Combine(Folder, "heartbeat"), []);
@@ -256,10 +300,12 @@ internal sealed partial class ActivityPanel
                 if (activity is null || string.IsNullOrEmpty(activity.Id) ||
                     activity.Title is null || !Visible(activity) || DateTimeOffset.UtcNow - activity.Time > SessionRetention) continue;
                 var age = DateTimeOffset.UtcNow - activity.Time;
-                if (activity.State == "待确认" && !Options.ApprovalInForeground && activity.HostPid > 0 &&
-                    GetWindowThreadProcessId(GetForegroundWindow(), out var foreground) != 0 &&
-                    foreground == activity.HostPid && Reply(activity, "terminal"))
-                    activity = activity with { State = "请查看终端", Request = "", Detail = "" };
+                bool announce = !restoring && age >= TimeSpan.Zero && age <= TimeSpan.FromMinutes(3);
+                if (activity.HookEvent == "PreCompact")
+                {
+                    if (announce) ReportReminder(QueueReminder, AgentNoticeKind.Compact, activity);
+                    continue;
+                }
                 bool turnCompleted = activity.State == "已完成";
                 if (Options.ReplyMarkers && turnCompleted)
                     activity = activity with { State = activity.ReplyMarker switch
@@ -268,10 +314,9 @@ internal sealed partial class ActivityPanel
                         "…" => "运行中",
                         _ => activity.State
                     } };
-                if (activity.State == "待确认" && age > TimeSpan.FromSeconds(60))
-                    activity = activity with { State = "请查看终端", Request = "", Detail = "" };
                 var key = SessionKey(activity);
                 var existingKey = key;
+                bool isOlder = false;
                 if (!_sessions.ContainsKey(key))
                 {
                     var existing = _sessions.FirstOrDefault(pair => pair.Value.Source == activity.Source && pair.Value.Id == activity.Id);
@@ -279,7 +324,8 @@ internal sealed partial class ActivityPanel
                 }
                 if (_sessions.TryGetValue(existingKey, out var previous))
                 {
-                    if (previous.Time > activity.Time) continue;
+                    isOlder = previous.Time > activity.Time;
+                    if (isOlder && activity.State != "待确认") continue;
                     if (previous.Id == activity.Id && previous.Title != previous.Source || activity.Title.Length == 0)
                         activity = activity with { Title = previous.Title };
                     activity = activity with { Model = Prefer(activity.Model, previous.Model), Prompt = Prefer(activity.Prompt, previous.Prompt),
@@ -297,36 +343,73 @@ internal sealed partial class ActivityPanel
                             key = existingKey;
                             activity = activity with { WindowKey = previous.WindowKey };
                         }
-                        else _sessions.Remove(existingKey);
+                        else if (!isOlder) _sessions.Remove(existingKey);
                     }
                 }
                 if (activity.Title.Length == 0) activity = activity with { Title = activity.Source };
                 activity = activity with { Title = SessionTitle(activity) };
-                _sessions[key] = activity;
+                if (activity.State == "待确认")
+                {
+                    if (!canShowApprovals) Reply(activity, "terminal");
+                    if (canShowApprovals && CanReply(activity) && !RelinquishToForeground(activity))
+                        _approvals.TryAdd(activity.Request, activity);
+                    else activity = activity with { State = "请查看终端", Request = "", Detail = "" };
+                }
+                if (!isOlder) _sessions[key] = activity;
                 if (_sessions.Count > 50) _sessions.Remove(_sessions.MinBy(x => x.Value.Time).Key);
                 try { SaveSessions(); }
                 catch (System.Security.Cryptography.CryptographicException) { }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
-                bool announce = !restoring && age <= TimeSpan.FromMinutes(3);
-                if (announce && Options.Sound && previous?.State != activity.State) System.Media.SystemSounds.Asterisk.Play();
                 bool restoringCompact = turnCompleted && showingCompactAgent && previous is not null && IsActiveInCompact(previous);
-                if (announce && !restoringCompact && (activity.State == "待确认" && CanReply(activity) || activity.State == "已完成" && Options.Completed ||
-                    activity.State is "出错" or "待确认" or "等你回复" && Options.Attention))
-                    publish(new IslandEvent(activity.Source, IslandEventType.Notification, activity.State,
-                        activity.Title, timeout: TimeSpan.FromSeconds(Options.Seconds)));
+                if (announce) NotifyAgentEvent(QueueReminder, activity, previous, restoringCompact);
                 Render();
             }
-            foreach (var key in _sessions.Where(x => x.Value.State == "待确认" &&
-                DateTimeOffset.UtcNow - x.Value.Time > TimeSpan.FromSeconds(60)).Select(x => x.Key).ToArray())
-            {
-                _sessions[key] = _sessions[key] with { State = "请查看终端", Request = "" };
-                Render();
-            }
+            CheckReminderTimers(QueueReminder);
             RefreshClaudeModels();
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        AgentReminders.PublishBatch(reminders, publish);
+    }
+
+    private bool _loadedWorkBuddySessions;
+
+    private bool RefreshWorkBuddy(Func<IslandEvent, bool> publish)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_workBuddyPoll is { IsCompleted: false }) return false;
+        bool changed = false;
+        if (_workBuddyPoll is { } finished)
+        {
+            _workBuddyPoll = null;
+            if (finished.IsFaulted)
+                Trace.TraceWarning("WorkBuddy session detection failed ({0}).", finished.Exception?.GetBaseException().GetType().Name);
+            if (finished.IsCompletedSuccessfully && finished.Result is { } sessions)
+            {
+                var seen = sessions.Select(SessionKey).ToHashSet();
+                foreach (var session in sessions)
+                {
+                    var key = SessionKey(session);
+                    var next = _sessions.TryGetValue(key, out var previous) && session.State != "运行中"
+                        ? session with { Archived = previous.Archived } : session;
+                    if (previous == next) continue;
+                    _sessions[key] = next;
+                    if (_loadedWorkBuddySessions && DateTimeOffset.UtcNow - next.Time < TimeSpan.FromMinutes(3))
+                        NotifyAgentEvent(publish, next, previous, restoringCompact: false);
+                    changed = true;
+                }
+                foreach (var key in _sessions.Keys.Where(key => key.Item1 == "WorkBuddy" && !seen.Contains(key)).ToArray())
+                    changed |= _sessions.Remove(key);
+                _loadedWorkBuddySessions = true;
+            }
+        }
+        if (Options.Enabled && Options.WorkBuddy && now - _lastWorkBuddyPoll >= TimeSpan.FromSeconds(2))
+        {
+            _lastWorkBuddyPoll = now;
+            _workBuddyPoll = Task.Run(() => WorkBuddySessions.Read(now - SessionRetention));
+        }
+        return changed;
     }
 
     private void RefreshClaudeModels()
@@ -639,6 +722,7 @@ internal sealed partial class ActivityPanel
     {
         Sessions.Children.Clear();
         var rows = new StackPanel();
+        RenderApprovals(rows);
         var visible = _sessions.Values.Where(Visible).ToArray();
         if (visible.Any(x => x.Archived))
         {
@@ -686,9 +770,10 @@ internal sealed partial class ActivityPanel
             if (_failedSession == SessionKey(item))
             {
                 timestamp.Visibility = Visibility.Collapsed;
-                open.Visibility = Visibility.Collapsed;
+                if (item.Source != "WorkBuddy") open.Visibility = Visibility.Collapsed;
                 var notice = ExpandedTabs.Label(IsOrcaSession(item)
-                    ? "没找到对应的窗口，会话可能已经关掉了" : "无法打开 Agent 会话", 12);
+                    ? "没找到对应的窗口，会话可能已经关掉了"
+                    : item.Source == "WorkBuddy" ? "无法打开 WorkBuddy，会话可能已经关闭" : "无法打开 Agent 会话", 12);
                 notice.Foreground = SettingsRows.Brush("#F2C14E");
                 notice.Margin = new Thickness(6, 0, 4, 0);
                 notice.VerticalAlignment = VerticalAlignment.Center;
@@ -781,21 +866,6 @@ internal sealed partial class ActivityPanel
                 highlight.BorderBrush = Brushes.Transparent;
             };
             rows.Children.Add(highlight);
-            if (!CanReply(item)) continue;
-            var input = new TextBox { Text = item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 85, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            rows.Children.Add(input);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (var (caption, decision) in new[] { ("允许本次", "allow"), ("拒绝", "deny"), ("交回终端", "terminal") })
-            {
-                var button = ExpandedTabs.MakeFlatButton(caption);
-                button.Click += (_, _) =>
-                {
-                    if (!Decide(item, decision)) input.ToolTip = "无法提交决定，请在终端处理";
-                };
-                actions.Children.Add(button);
-            }
-            rows.Children.Add(actions);
         }
         if (rows.Children.Count == 0)
         {
@@ -893,6 +963,30 @@ internal sealed partial class ActivityPanel
     {
         try
         {
+            if (item.Source == "WorkBuddy")
+            {
+                // WorkBuddy handles this route in its running instance and opens the requested chat.
+                try
+                {
+                    string protocol = item.WorkBuddyGlobal ? "workbuddy-ai" : "workbuddy";
+                    string url = $"{protocol}://chat/{Uri.EscapeDataString(item.Id)}";
+                    using var opened = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    return true;
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // Older installs may not register the URL protocol.
+                }
+                var hosts = WorkBuddySessions.ProcessNames.SelectMany(Process.GetProcessesByName).ToArray();
+                try
+                {
+                    var window = hosts.Select(host => host.MainWindowHandle).FirstOrDefault(handle => handle != IntPtr.Zero);
+                    if (window == IntPtr.Zero) return false;
+                    if (IsIconic(window)) ShowWindowAsync(window, 9);
+                    return SetForegroundWindow(window) || GetForegroundWindow() == window;
+                }
+                finally { foreach (var host in hosts) host.Dispose(); }
+            }
             if (IsOrcaSession(item)) return OpenOrca(item);
             if (item.Source == "Claude" && item.HostPid > 0 && item.HostPath is not null)
             {
@@ -947,7 +1041,7 @@ internal sealed partial class ActivityPanel
     {
         string? file = source switch
         {
-            "Codex" => "openai.ico", "Claude" => "claude.ico",
+            "Codex" => "AgentBrands/codex.png", "Claude" or "Claude Code" => "AgentBrands/claude-code.png",
             "微信" => "MessageBrands/wechat.png", "企业微信" => "MessageBrands/wecom.png", "QQ" => "MessageBrands/qq.png",
             "邮箱" => "MessageBrands/mail.png", "QQ 邮箱" => "MessageBrands/mail-qq.png",
             "Gmail" => "MessageBrands/mail-gmail.png", "网易邮箱" => "MessageBrands/mail-netease.png",
@@ -1021,20 +1115,20 @@ internal sealed partial class ActivityPanel
             }
             catch (Exception) { status.Text = "无法保存设置"; }
         }
-        void Toggle(string caption, bool value, Func<bool, ActivityOptions> change, Panel? target = null)
+        void Toggle(string caption, bool value, Func<bool, ActivityOptions> change, Panel? target = null, bool grouped = false)
         {
             var check = new CheckBox { IsChecked = value };
             check.Checked += (_, _) => Save(change(true));
             check.Unchecked += (_, _) => Save(change(false));
             var label = new TextBlock { Text = caption };
-            if (target is not null)
+            if (target is not null && !grouped)
             {
                 var icon = SourceIcon(caption == "Claude Code" ? "Claude" : caption);
                 icon.Margin = new Thickness(0, 0, 8, 0);
                 label.Inlines.InsertBefore(label.Inlines.FirstInline, new System.Windows.Documents.InlineUIContainer(icon)
                 { BaselineAlignment = BaselineAlignment.Center });
             }
-            (target ?? rows).Children.Add(SettingsRows.Row(label, check));
+            (target ?? rows).Children.Add(SettingsRows.Row(label, check, grouped));
         }
         if (agentSection == "钩子与代理")
         {
@@ -1052,15 +1146,23 @@ internal sealed partial class ActivityPanel
             SettingsRows.Section(rows, "收起时显示");
             Toggle("运行时显示会话标题和数量", Options.Compact, x => Options with { Compact = x });
             SettingsRows.Section(rows, "提醒");
-            Toggle("会话完成时提醒", Options.Completed, x => Options with { Completed = x });
-            Toggle("等待确认或出错时提醒", Options.Attention, x => Options with { Attention = x });
-            Toggle("提示音", Options.Sound, x => Options with { Sound = x });
+            rows.Children.Add(new TextBlock { Text = "各事件的岛上通知、提示音与推送在「AI 提醒」中设置。",
+                Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
         }
         else if (agentSection == "审批")
         {
             SettingsRows.Section(rows, "在岛上审批");
             Toggle("在岛上允许或拒绝 Agent 的操作", Options.Approval, x => Options with { Approval = x });
             Toggle("终端在前台时也在岛上弹出", Options.ApprovalInForeground, x => Options with { ApprovalInForeground = x });
+            var providers = SettingsRows.Group(rows, "允许岛上处理的 Agent");
+            foreach (var (id, name) in ApprovalAgents)
+                Toggle(name, Options.ApprovalAgents?.Contains(id) ?? true, enabled =>
+                {
+                    var ids = (Options.ApprovalAgents ?? ApprovalAgents.Select(agent => agent.Id).ToArray()).ToHashSet();
+                    if (enabled) ids.Add(id);
+                    else ids.Remove(id);
+                    return Options with { ApprovalAgents = ids.ToArray() };
+                }, providers, grouped: true);
             SettingsRows.Section(rows, "AI Agent 审批卡片");
             foreach (var (caption, key) in new[] { ("允许", "Y"), ("拒绝", "N"), ("到终端", "T") })
             {
@@ -1071,7 +1173,7 @@ internal sealed partial class ActivityPanel
                         Margin = new Thickness(4, 0, 0, 0), Child = new TextBlock { Text = name } });
                 rows.Children.Add(SettingsRows.Row(caption, keys));
             }
-            rows.Children.Add(new TextBlock { Text = "快捷键仅在审批卡片显示时注册。关闭前台弹出后，已识别的前台终端会自行处理审批。",
+            rows.Children.Add(new TextBlock { Text = "先在「钩子与代理」中安装对应钩子。仅有一条待审批请求时可用快捷键，多条请求请逐条点击。约 1 分钟未处理会交回原应用。",
                 Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
         }
         else if (page == "待办")
@@ -1219,10 +1321,7 @@ internal sealed partial class ActivityPanel
     {
         LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options));
         string script = Path.Combine(Folder, "agent-hook.ps1");
-        using var resource = typeof(ActivityPanel).Assembly.GetManifestResourceStream("Island.AgentHook")!;
-        using var buffer = new MemoryStream();
-        resource.CopyTo(buffer);
-        LocalDataStore.WriteAtomic(script, new byte[] { 0xef, 0xbb, 0xbf }.Concat(buffer.ToArray()).ToArray());
+        WriteManagedHook(script);
         foreach (var tool in tools)
             Install(Path.Combine(tool.Directory, tool.HookFile!), tool.Id, tool.Events!);
 
@@ -1238,16 +1337,42 @@ internal sealed partial class ActivityPanel
                 string command = $"powershell.exe -NoProfile -File \"{script}\" {source}";
                 if (groups.OfType<JsonObject>().Any(group => group["hooks"] is JsonArray list &&
                     list.OfType<JsonObject>().Any(hook => (string?)hook["command"] == command))) continue;
-                groups.Add(new JsonObject { ["hooks"] = new JsonArray(new JsonObject
+                var group = new JsonObject { ["hooks"] = new JsonArray(new JsonObject
                 {
                     ["type"] = "command", ["command"] = command, ["timeout"] = 70
-                }) });
+                }) };
+                if (name == "PreToolUse") group["matcher"] = "AskUserQuestion|request_user_input|ask_user_question";
+                groups.Add(group);
             }
             if (File.Exists(path)) File.Copy(path, path + ".island-" + Guid.NewGuid().ToString("N") + ".bak");
             LocalDataStore.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(root, new JsonSerializerOptions { WriteIndented = true }));
         }
     }
 
+    private static void UpgradeInstalledHook()
+    {
+        string script = Path.Combine(Folder, "agent-hook.ps1");
+        if (!File.Exists(script)) return;
+        try
+        {
+            WriteManagedHook(script);
+            LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Trace.TraceWarning("Could not refresh the installed Island hook ({0}).", ex.GetType().Name); }
+    }
+
+    private static void WriteManagedHook(string script)
+    {
+        using var resource = typeof(ActivityPanel).Assembly.GetManifestResourceStream("Island.AgentHook")!;
+        using var buffer = new MemoryStream();
+        buffer.Write([0xef, 0xbb, 0xbf]);
+        resource.CopyTo(buffer);
+        var contents = buffer.ToArray();
+        if (!File.Exists(script) || !File.ReadAllBytes(script).AsSpan().SequenceEqual(contents))
+            LocalDataStore.WriteAtomic(script, contents);
+    }
+
     private static byte[] ApprovalSources(ActivityOptions options) => System.Text.Encoding.ASCII.GetBytes(
-        options is { Enabled: true, Approval: true } ? $"{(options.Codex ? "Codex" : "")},{(options.Claude ? "Claude" : "")},{(options.Qwen ? "Qwen" : "")}" : "");
+        string.Join(",", ApprovalAgents.Where(agent => ApprovalEnabledFor(options, agent.Id)).Select(agent => agent.Id)));
 }

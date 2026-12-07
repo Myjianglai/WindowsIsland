@@ -62,8 +62,8 @@ internal static class SettingsRows
                 "#E4EDF5", "#D6E8F5", "#F2F6FA", "#DDE6EE", "#7A95AC", "#F5F5F6", "#E9EAED"],
             IslandSkin.Cream => ["#352820", "#68584A", "#DACDBD", "#F6F0E6", "#FFFBF4", "#875326",
                 "#F2E7D8", "#EDDDC8", "#FAF3EA", "#EDE1D2", "#A68D72", "#F6EFE5", "#EDE3D7"],
-            _ => ["#E8EDF5", "#A7B5C6", "#344253", "#15171B", "#202329", "#83D6F5",
-                "#2B3039", "#243548", "#202F3F", "#1C2229", "#6B8598", "#242526", "#303133"]
+            _ => ["#EFEFF2", "#A5A5AB", "#303034", "#141415", "#1C1C1E", "#79D3F4",
+                "#303033", "#253845", "#272729", "#202022", "#56565B", "#1F1F21", "#272729"]
         };
         if (preferences.IslandAccent is { } accent) colors[5] = accent;
         for (int i = 0; i < colors.Length; i++)
@@ -95,12 +95,12 @@ internal static class SettingsRows
         AutomationProperties.SetName(check, label);
     }
 
-    public static Border Row(string label, FrameworkElement control)
+    public static Border Row(string label, FrameworkElement control, bool grouped = false)
     {
-        return Row(new TextBlock { Text = label }, control);
+        return Row(new TextBlock { Text = label }, control, grouped);
     }
 
-    public static Border Row(TextBlock title, FrameworkElement control)
+    public static Border Row(TextBlock title, FrameworkElement control, bool grouped = false)
     {
         title.FontSize = 14;
         title.Foreground = Ink;
@@ -129,11 +129,22 @@ internal static class SettingsRows
         Grid.SetColumn(control, 1);
         columns.Children.Add(title);
         columns.Children.Add(control);
-        var row = new Border { BorderBrush = Rule, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-            Background = Surface, Margin = new Thickness(0, 0, 0, 4),
-            MinHeight = 46, Padding = new Thickness(12, 6, 12, 6), Child = columns };
+        var row = new Border { BorderBrush = Rule, BorderThickness = grouped ? new Thickness(0, 1, 0, 0) : new Thickness(1),
+            CornerRadius = new CornerRadius(grouped ? 0 : 8), Background = grouped ? Brushes.Transparent : Surface,
+            Margin = new Thickness(0, 0, 0, grouped ? 0 : 5),
+            MinHeight = grouped ? 48 : 46, Padding = new Thickness(14, 7, 14, 7), Child = columns };
         row.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(UIElement.Visibility)) { Source = title });
         return row;
+    }
+
+    public static StackPanel Group(Panel page, string title)
+    {
+        var group = new StackPanel();
+        group.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold,
+            Foreground = Muted, Margin = new Thickness(14, 10, 14, 9) });
+        page.Children.Add(new Border { BorderBrush = Rule, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Background = Surface, Margin = new Thickness(0, 0, 0, 12), Child = group });
+        return group;
     }
 
     public static Brush Brush(string value)

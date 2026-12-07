@@ -27,9 +27,9 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
     private const int WmClipboardUpdate = 0x031D;
     private const long RecentByteLimit = 96L * 1024 * 1024;
     private enum Operation { Observe, Copy, TogglePin, Clear }
-    private sealed record Command(Operation Operation, Guid EntryId = default);
+    private sealed record Command(Operation Operation, Guid EntryId = default, TaskCompletionSource? Copied = null);
     internal sealed record Entry(Guid Id, string Text, bool Pinned, ClipboardFormats.Payload? Content = null,
-        string? Fingerprint = null, DateTimeOffset? AddedAt = null)
+        string? Fingerprint = null, DateTimeOffset? AddedAt = null, string? Note = null, bool Bookmarked = false)
     {
         [System.Text.Json.Serialization.JsonIgnore]
         public ClipboardFormats.Payload Payload => Content ?? new ClipboardFormats.Payload(Text);
@@ -74,15 +74,18 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
             async ValueTask ReportAsync()
             {
                 IslandAction Action(string title, Operation operation, Guid id = default) =>
-                    new(title, token =>
+                    new(title, async token =>
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        return commands.Writer.WriteAsync(new Command(operation, id), token);
+                        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+                        var copied = operation == Operation.Copy
+                            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                        await commands.Writer.WriteAsync(new Command(operation, id, copied), lifetime.Token);
+                        if (copied is not null) await copied.Task.WaitAsync(lifetime.Token);
                     });
                 var active = entries.Select(entry => entry.Id).ToHashSet();
                 foreach (var id in fileThumbnails.Keys.Where(id => !active.Contains(id)).ToArray())
                     fileThumbnails.Remove(id);
-                var previews = entries.OrderByDescending(entry => entry.Pinned).Select(entry =>
+                var previews = entries.Select(entry =>
                 {
                     var payload = entry.Payload;
                     byte[]? image = payload.Png;
@@ -128,7 +131,11 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
                         case Operation.Copy when entryIndex >= 0:
                             var copy = entries[entryIndex].Payload;
                             await OnClipboardAsync(() => { Clipboard.SetDataObject(ClipboardFormats.Create(copy), copy: true); return true; }, cancellationToken);
+                            command.Copied?.TrySetResult();
                             changed = Remember(entries, copy);
+                            break;
+                        case Operation.Copy:
+                            command.Copied?.TrySetException(new InvalidOperationException("剪贴记录已移除"));
                             break;
                         case Operation.TogglePin when entryIndex >= 0:
                             entries[entryIndex] = entries[entryIndex] with { Pinned = !entries[entryIndex].Pinned };
@@ -151,6 +158,7 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
                 catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException
                     or CryptographicException or NotSupportedException or FormatException or ArgumentException)
                 {
+                    command.Copied?.TrySetException(ex);
                     warning = ex is ExternalException ? "剪贴板暂时被占用，请重试" : "历史保存失败";
                     Trace.TraceWarning("Clipboard operation failed ({0}).", ex.GetType().Name);
                     await ReportAsync();

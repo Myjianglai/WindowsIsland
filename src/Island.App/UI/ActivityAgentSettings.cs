@@ -9,17 +9,39 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using Island.App.Persistence;
+using Island.Core.Events;
 
 namespace Island.App.UI;
 
 internal sealed partial class ActivityPanel
 {
-    private static bool CanReply(AgentActivity item) => Visible(item) && Options.Approval && item.State == "待确认" &&
-        Guid.TryParseExact(item.Request, "N", out _) && DateTimeOffset.UtcNow - item.Time < TimeSpan.FromSeconds(58);
+    private static readonly (string Id, string Name)[] ApprovalAgents =
+        [("Codex", "Codex"), ("Claude", "Claude Code"), ("Qwen", "Qwen Code")];
+    private readonly Dictionary<string, AgentActivity> _approvals = new(StringComparer.Ordinal);
+
+    private static bool ApprovalEnabledFor(ActivityOptions options, string source) =>
+        options is { Enabled: true, Approval: true } && (options.ApprovalAgents?.Contains(source) ?? true) &&
+        AgentReminders.Rule(AgentNoticeKind.Approval).Island &&
+        (source switch { "Codex" => options.Codex, "Claude" => options.Claude, "Qwen" => options.Qwen, _ => false });
+
+    private static bool CanReply(AgentActivity item)
+    {
+        var age = DateTimeOffset.UtcNow - item.Time;
+        return ApprovalEnabledFor(Options, item.Source) && item.State == "待确认" &&
+            age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(58) &&
+            Guid.TryParseExact(item.Request, "N", out _) &&
+            (item.ApprovalVersion == 0 || File.Exists(Path.Combine(Folder, item.Request + ".pending")));
+    }
+
+    private static bool RelinquishToForeground(AgentActivity item) =>
+        !Options.ApprovalInForeground && item.HostPid > 0 &&
+        GetWindowThreadProcessId(GetForegroundWindow(), out var foreground) != 0 &&
+        foreground == item.HostPid && Reply(item, "terminal");
 
     private static bool Reply(AgentActivity item, string decision)
     {
-        if (!CanReply(item)) return false;
+        if (!CanReply(item) || decision is not ("allow" or "deny" or "terminal") ||
+            decision == "allow" && item.ApprovalDetailOmitted) return false;
         try
         {
             LocalDataStore.WriteAtomic(Path.Combine(Folder, item.Request + ".reply"), System.Text.Encoding.ASCII.GetBytes(decision));
@@ -30,22 +52,78 @@ internal sealed partial class ActivityPanel
 
     private bool Decide(AgentActivity item, string decision)
     {
-        if (!_sessions.TryGetValue(SessionKey(item), out var current) || current.Request != item.Request ||
-            !Reply(current, decision)) return false;
-        _sessions[SessionKey(item)] = current with { Request = "", State = decision == "terminal" ? "请查看终端" : "运行中" };
-        if (decision == "terminal") OpenSessionAndNotify(current);
+        if (!_approvals.TryGetValue(item.Request, out var current) || !Reply(current, decision)) return false;
+        _approvals.Remove(item.Request);
+        ClearSessionApproval(item, decision == "terminal" ? "请查看终端" : "运行中");
+        if (decision == "terminal") OpenSessionAndNotify(item);
         Render();
         return true;
     }
 
-    public bool HasApproval => _sessions.Values.Any(CanReply);
-    public void DecideLatest(string decision)
+    private void ClearSessionApproval(AgentActivity item, string fallback)
     {
-        if (_sessions.Values.Where(CanReply).MaxBy(item => item.Time) is { } item) Decide(item, decision);
+        var key = SessionKey(item);
+        if (!_sessions.TryGetValue(key, out var current) || current.Request != item.Request) return;
+        var next = _approvals.Values.Where(other => SessionKey(other) == key && CanReply(other)).MaxBy(other => other.Time);
+        _sessions[key] = next is null
+            ? current with { Request = "", Detail = "", State = fallback } : next;
+    }
+
+    private bool PruneApprovals()
+    {
+        var expired = _approvals.Values.Where(item => !CanReply(item)).ToArray();
+        foreach (var item in expired) _approvals.Remove(item.Request);
+        foreach (var item in expired) ClearSessionApproval(item, "请查看终端");
+        return expired.Length > 0;
+    }
+
+    public bool HasApproval => _approvals.Values.Any(CanReply);
+    public bool HasSingleApproval => _approvals.Values.Count(CanReply) == 1;
+    public void DecideSingleApproval(string decision)
+    {
+        var requests = _approvals.Values.Where(CanReply).Take(2).ToArray();
+        if (requests.Length == 1) Decide(requests[0], decision);
+    }
+
+    private void RenderApprovals(StackPanel rows)
+    {
+        var requests = _approvals.Values.Where(CanReply).OrderBy(item => item.Time).ToArray();
+        foreach (var item in requests)
+        {
+            var title = ExpandedTabs.Label($"{item.Source} · {item.Title} · 等待审批", 13);
+            title.FontWeight = FontWeights.SemiBold;
+            var appearance = AgentReminders.Options.Appearance;
+            var input = new TextBox { Text = item.Detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                MaxHeight = Math.Clamp(appearance.CommandLines, 1, 8) * 20, Margin = new Thickness(0, 5, 0, 4),
+                VerticalScrollBarVisibility = appearance.AlwaysScrollbar ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto };
+            var status = ExpandedTabs.Label("", 12, IslandTheme.Muted);
+            status.TextWrapping = TextWrapping.Wrap;
+            var actions = new WrapPanel();
+            foreach (var (caption, shortcut, decision) in AgentNoticeCard.ApprovalActions())
+            {
+                var button = ExpandedTabs.MakeButton(caption);
+                button.IsEnabled = decision != "allow" || !item.ApprovalDetailOmitted;
+                if (requests.Length == 1 && appearance.ShowShortcuts) button.ToolTip = shortcut;
+                button.Click += (_, _) =>
+                {
+                    if (!Decide(item, decision)) status.Text = "未能提交，请在原应用处理";
+                };
+                actions.Children.Add(button);
+            }
+            var card = new Border { CornerRadius = new CornerRadius(appearance.Style == AgentNoticeStyle.Wings ? 14 : 8),
+                BorderThickness = new Thickness(1), Padding = new Thickness(appearance.Style == AgentNoticeStyle.Compact ? 5 : 10),
+                Margin = new Thickness(0, 0, 0, 6),
+                Child = new StackPanel { Children = { title, input, actions, status } } };
+            card.SetResourceReference(Border.BackgroundProperty, appearance.Style == AgentNoticeStyle.Wings
+                ? IslandTheme.Tile : IslandTheme.MessagePanel);
+            card.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+            rows.Children.Add(card);
+        }
     }
 
     private static string HookStatus(AgentTool tool)
     {
+        if (tool.Id == "WorkBuddy" && Island.App.Providers.WorkBuddySessions.Detected) return "读取本机会话状态";
         if (tool.HookFile is null) return "仅检测安装与配置";
         var path = Path.Combine(tool.Directory, tool.HookFile);
         var script = Path.Combine(Folder, "agent-hook.ps1");
@@ -80,7 +158,7 @@ internal sealed partial class ActivityPanel
         body.Loaded += (_, _) => { RenderCurrent(); stateTimer.Start(); };
         body.Unloaded += (_, _) => stateTimer.Stop();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var install = new Button { Content = "安装 / 修复", Foreground = SettingsRows.Accent };
+        var install = new Button { Content = "安装 / 修复" };
         var refresh = new Button { Content = "重新检测", Margin = new Thickness(8, 0, 0, 0) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { install, refresh } };
         body.Children.Add(SettingsRows.Row(status, actions));
@@ -104,7 +182,7 @@ internal sealed partial class ActivityPanel
                 candidates.All(tool => HookStatus(tool) == "已安装钩子") ? "钩子已配置。Agent 重启后生效。" :
                 "部分 Agent 尚未安装钩子。点击「安装 / 修复」，然后重新启动对应工具。");
             status.Foreground = error || candidates.Any(tool => HookStatus(tool) != "已安装钩子")
-                ? SettingsRows.Brush(SettingsRows.Canvas.Color.R < 128 ? "#FFD16B" : "#8A5300") : SettingsRows.Accent;
+                ? SettingsRows.Brush(SettingsRows.Canvas.Color.R < 128 ? "#FFD16B" : "#8A5300") : SettingsRows.Muted;
             foreach (var tool in AgentInventory.Tools)
             {
                 bool present = detected.Contains(tool);
@@ -122,7 +200,7 @@ internal sealed partial class ActivityPanel
                     Background = SettingsRows.Field, Child = AgentIcon(tool), Margin = new Thickness(0, 0, 10, 0) };
                 DockPanel.SetDock(icon, Dock.Left);
                 var content = new DockPanel { Children = { icon } };
-                if (present && tool.HookFile is not null)
+                if (present && (tool.HookFile is not null || tool.Id == "WorkBuddy"))
                 {
                     var toggle = new CheckBox { IsChecked = SourceEnabled(tool.Id), Margin = new Thickness(6, 0, 0, 0),
                         VerticalAlignment = VerticalAlignment.Center };
@@ -133,6 +211,7 @@ internal sealed partial class ActivityPanel
                         save(tool.Id switch
                         {
                             "Codex" => Options with { Codex = enable }, "Claude" => Options with { Claude = enable },
+                            "WorkBuddy" => Options with { WorkBuddy = enable },
                             _ => Options with { Qwen = enable }
                         });
                         toggle.IsChecked = SourceEnabled(tool.Id);

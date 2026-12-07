@@ -55,7 +55,10 @@ public partial class App : Application
     private bool BindClipboardShortcut(ClipboardOptions options)
     {
         if (_hotkeyWindow == IntPtr.Zero) return false;
+        if (!ClipboardSettings.Enabled) options = options with { Shortcut = false };
         var old = _boundShortcut;
+        if (old is not null && old.Shortcut == options.Shortcut &&
+            old.Key == options.Key && old.Modifiers == options.Modifiers) return true;
         UnregisterHotKey(_hotkeyWindow, ClipboardHotkey);
         bool Register(ClipboardOptions value) => RegisterHotKey(_hotkeyWindow, ClipboardHotkey,
             (uint)value.Modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(value.Key));
@@ -163,6 +166,7 @@ public partial class App : Application
         _chatAlerts = new ChatWindowAlerts(HwndSource.FromHwnd(hwnd), _events, messageSources, window.SyncChatRead);
         _hotkeyWindow = hwnd;
         ClipboardSettings.BindShortcut = BindClipboardShortcut;
+        ClipboardSettings.Changed += () => BindClipboardShortcut(ClipboardSettings.Options);
         BindClipboardShortcut(ClipboardSettings.Options);
         bool meetingBound = false;
         void SyncMeetingShortcut()
@@ -193,10 +197,11 @@ public partial class App : Application
             }
             if (hotkey == ClipboardHotkey && ClipboardSettings.Enabled)
             {
-                Dispatcher.BeginInvoke(new Action(presenter.OpenClipboard));
+                var pasteTarget = ClipboardPaste.GetForegroundWindow();
+                Dispatcher.BeginInvoke(new Action(() => window.OpenClipboardPopup(pasteTarget)));
                 handled = true;
             }
-            else if (hotkey >= ApprovalHotkey && hotkey < ApprovalHotkey + ApprovalKeys.Length && window.IsApprovalVisible)
+            else if (hotkey >= ApprovalHotkey && hotkey < ApprovalHotkey + ApprovalKeys.Length && window.CanUseApprovalShortcut)
             {
                 window.DecideApproval(ApprovalKeys[(int)(hotkey - ApprovalHotkey)].Decision);
                 handled = true;
@@ -259,6 +264,7 @@ public partial class App : Application
             _settings = new SettingsWindow(_store, ApplySourcesAsync, _quotaAccounts, _quotas.Refresh,
                 _preferences, ChangePreferences, _quotas.MetricsFor);
             _settings.ExitRequested += Shutdown;
+            _settings.AgentReminderPreviewRequested += notice => _events.TryPublish(notice);
             _settings.OpenJiraCreateRequested += () => _openJiraCreate?.Invoke();
             if (MainWindow is IslandWindow island)
             {
