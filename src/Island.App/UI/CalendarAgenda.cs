@@ -23,6 +23,7 @@ internal sealed class CalendarAgenda : Grid
     private readonly Func<TodoItem, DateTime, FrameworkElement> _todoRow;
     private DateTime _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private DateTime? _selected;
+    private DateTime _today = DateTime.Today;
     private bool? _week;
     private DateTime _nextRefresh;
     private AgendaEvent[] _reminders = [];
@@ -64,6 +65,15 @@ internal sealed class CalendarAgenda : Grid
 
     public async void Poll(DateTime now, Func<Island.Core.Events.IslandEvent, bool> publish)
     {
+        if (now.Date != _today && !IsEditing)
+        {
+            var previousDay = _today;
+            _today = now.Date;
+            if (_month.Year == previousDay.Year && _month.Month == previousDay.Month)
+                _month = new DateTime(_today.Year, _today.Month, 1);
+            if (_selected == previousDay) _selected = _today;
+            InvalidateAgenda();
+        }
         if (_nextRefresh <= now && CalendarStore.Sources.Length > 0)
         {
             _nextRefresh = now.AddMinutes(15);

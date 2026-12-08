@@ -22,6 +22,35 @@ internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder,
 
     public bool VisibleToday(DateTimeOffset now) => Weekly == 0 || (Weekly & (1 << (int)now.LocalDateTime.DayOfWeek)) != 0;
 
+    public DateOnly ScheduledDay(DateOnly today) =>
+        PlannedDay ?? (Reminder is { } reminder ? DateOnly.FromDateTime(reminder.LocalDateTime) : today);
+
+    public bool AppearsOn(DateOnly day, DateOnly today, bool carry)
+    {
+        bool includeOverdue = carry && day == today;
+        if (Weekly == 0)
+        {
+            var scheduled = ScheduledDay(today);
+            return scheduled == day || (includeOverdue && scheduled < day && CompletedAt is null);
+        }
+
+        if (Reminder is not { } reminder) return false;
+        var first = DateOnly.FromDateTime(reminder.LocalDateTime);
+        if (day < first) return false;
+        if ((Weekly & (1 << (int)day.DayOfWeek)) != 0) return true;
+        if (!includeOverdue) return false;
+
+        var completed = CompletedAt is { } stamp ? DateOnly.FromDateTime(stamp.LocalDateTime) : (DateOnly?)null;
+        // A recurring task represents its latest scheduled occurrence.
+        for (var previous = day.AddDays(-1); previous >= first && day.DayNumber - previous.DayNumber < 7; previous = previous.AddDays(-1))
+        {
+            if ((Weekly & (1 << (int)previous.DayOfWeek)) != 0)
+                return completed is null || completed < previous || completed == today;
+            if (previous == first) break;
+        }
+        return false;
+    }
+
     public bool IsDue(DateTimeOffset now)
     {
         return ReminderToday(now) is { } due && due <= now &&
@@ -71,9 +100,10 @@ internal sealed class TodoStore
         }
     }
 
-    public TodoPreview? GetPreview(DateTimeOffset now)
+    public TodoPreview? GetPreview(DateTimeOffset now, bool carry)
     {
-        var pending = Items.Where(item => item.VisibleToday(now) && !item.IsDone(now)).ToArray();
+        var today = DateOnly.FromDateTime(now.LocalDateTime);
+        var pending = Items.Where(item => item.AppearsOn(today, today, carry) && !item.IsDone(now)).ToArray();
         if (pending.Length == 0) return null;
         var next = pending.Select(item => (Item: item, Due: item.ReminderToday(now)))
             .Where(item => item.Due.HasValue).OrderBy(item => item.Due).FirstOrDefault();

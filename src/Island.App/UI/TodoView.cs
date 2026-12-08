@@ -79,7 +79,7 @@ internal sealed class TodoView : Grid
             EditingChanged?.Invoke(true);
         };
     }
-    public TodoPreview? GetPreview(DateTimeOffset now) => _store.GetPreview(now);
+    public TodoPreview? GetPreview(DateTimeOffset now) => _store.GetPreview(now, ActivityPanel.Options.CarryTodo);
 
     public TodoView(TodoStore? store = null)
     {
@@ -214,9 +214,12 @@ internal sealed class TodoView : Grid
     {
         if (now.LocalDateTime.Date != _today && !IsEditing)
         {
-            if (_day == _today) _day = now.LocalDateTime.Date;
+            var previousDay = _today;
             _today = now.LocalDateTime.Date;
-            Render();
+            if (_month.Year == previousDay.Year && _month.Month == previousDay.Month)
+                _month = new DateTime(_today.Year, _today.Month, 1);
+            if (_day == previousDay) _day = _today;
+            if (_mode != 1) Render();
         }
         if (ActivityPanel.Options.Pomodoro)
         {
@@ -284,17 +287,20 @@ internal sealed class TodoView : Grid
     internal JiraTodoResult AddJiraTodo(JiraTaskRow task, DateOnly day)
     {
         string url = JiraClient.Site + "/browse/" + Uri.EscapeDataString(task.Key);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        bool carry = ActivityPanel.Options.CarryTodo;
+        DateOnly DisplayDay(TodoItem item) => item.AppearsOn(today, today, carry) ? today : item.ScheduledDay(today);
+
         var existing = _store.Items.FirstOrDefault(item => string.Equals(item.Url, url, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null) return new JiraTodoResult(false, true, existing.PlannedDay);
+        if (existing is not null) return new JiraTodoResult(false, true, DisplayDay(existing));
 
         string title = string.IsNullOrWhiteSpace(task.Summary) ? task.Key : $"{task.Key} · {task.Summary}";
-        bool saved = Replace(new TodoItem(Guid.NewGuid(), title, null, 0, Url: url, PlannedDay: day));
-        return new JiraTodoResult(saved, false, saved ? day : null);
+        var item = new TodoItem(Guid.NewGuid(), title, null, 0, Url: url, PlannedDay: day);
+        bool saved = Replace(item);
+        return new JiraTodoResult(saved, false, saved ? DisplayDay(item) : null);
     }
 
-    internal TodoItem[] ItemsOn(DateTime date) => ItemsOn(date, includeCarry: true);
-
-    internal bool HasScheduledTodo(DateTime date) => ItemsOn(date, includeCarry: false).Length != 0;
+    internal bool HasVisibleTodo(DateTime date) => ItemsOn(date).Length != 0;
 
     internal bool SetTodoCompleted(Guid id, bool completed)
     {
@@ -413,16 +419,12 @@ internal sealed class TodoView : Grid
         if (item.Priority is { } priority) label.ToolTip = $"{item.Title} · {priority}";
     }
 
-    private TodoItem[] ItemsOn(DateTime date, bool includeCarry)
+    internal TodoItem[] ItemsOn(DateTime date)
     {
-        var now = new DateTimeOffset(date);
         var day = DateOnly.FromDateTime(date);
-        return _store.Items.Where(item =>
-        {
-            if (item.Weekly != 0) return item.VisibleToday(now) && item.Reminder?.LocalDateTime.Date <= date;
-            var planned = item.PlannedDay ?? DateOnly.FromDateTime(item.Reminder?.LocalDateTime ?? _today);
-            return planned == day || (includeCarry && ActivityPanel.Options.CarryTodo && date == _today && planned < day && !item.IsDone(now));
-        }).ToArray();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        bool carry = ActivityPanel.Options.CarryTodo;
+        return _store.Items.Where(item => item.AppearsOn(day, today, carry)).ToArray();
     }
 
     private FrameworkElement RenderItems(TodoItem[] items)
@@ -783,7 +785,7 @@ internal sealed class TodoView : Grid
                 number.Foreground = Brushes.Black;
                 button.SetResourceReference(Control.BackgroundProperty, IslandTheme.Accent);
             }
-            if (HasScheduledTodo(date))
+            if (HasVisibleTodo(date))
             {
                 var dateLabel = $"{date:yyyy-MM-dd} · 有待办";
                 button.ToolTip = dateLabel;

@@ -733,7 +733,7 @@ internal sealed class JiraTasksView : DockPanel
         var result = _addToTodo(row, day);
         _feedback.Text = result switch
         {
-            { Saved: true } => $"已将 {row.Key} 加入 {day:yyyy-MM-dd} 的待办。",
+            { Saved: true, Day: { } added } => $"已将 {row.Key} 加入 {added:yyyy-MM-dd} 的待办。",
             { AlreadyExists: true, Day: { } existing } => $"{row.Key} 已在 {existing:yyyy-MM-dd} 的待办里。",
             { AlreadyExists: true } => $"{row.Key} 已在待办里。",
             _ => "无法保存待办，请检查本地待办数据。"
