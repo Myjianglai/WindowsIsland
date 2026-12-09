@@ -68,11 +68,17 @@ internal sealed class TodoView : Grid
         }));
     }
 
-    private void TrackEditor(FrameworkElement editor)
+    private void TrackEditor(FrameworkElement editor, bool resumeEditing = false)
     {
         _editorSurface = editor;
         editor.PreviewMouseDown += (_, _) =>
         {
+            if (resumeEditing && !IsEditing)
+            {
+                _editorSurface = editor;
+                SetEditing(true);
+                return;
+            }
             if (!ReferenceEquals(_editorSurface, editor) || _editorHasFocus) return;
             if (!IsEditing) return;
             _editorHasFocus = true;
@@ -221,6 +227,12 @@ internal sealed class TodoView : Grid
             if (_day == previousDay) _day = _today;
             if (_mode != 1) Render();
         }
+        if (ActivityPanel.Options.CarryTodo)
+        {
+            var today = DateOnly.FromDateTime(now.LocalDateTime);
+            var items = _store.Items.Select(item => item.CarryTo(today)).ToArray();
+            if (!items.SequenceEqual(_store.Items)) Commit(items);
+        }
         if (ActivityPanel.Options.Pomodoro)
         {
             foreach (var item in _store.Items)
@@ -245,6 +257,7 @@ internal sealed class TodoView : Grid
 
     private void Render()
     {
+        if (_mode == 1) return;
         _leftActions.Visibility = _mode == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_mode == 2) { ShowCalendar(); return; }
         var items = ItemsOn(_day);
@@ -305,6 +318,7 @@ internal sealed class TodoView : Grid
     internal bool SetTodoCompleted(Guid id, bool completed)
     {
         var item = _store.Items.FirstOrDefault(candidate => candidate.Id == id);
+        if (ActivityPanel.Options.CarryTodo) item = item?.CarryTo(DateOnly.FromDateTime(DateTime.Today));
         return item is not null && Replace(item with { CompletedAt = completed ? DateTimeOffset.Now : null });
     }
 
@@ -507,8 +521,10 @@ internal sealed class TodoView : Grid
                 if (TryHttpUrl(item.Url, out var validTarget))
                 {
                     var link = ExpandedTabs.MakeFlatButton("↗");
-                    link.ToolTip = validTarget.AbsoluteUri;
+                    link.ToolTip = $"打开链接\n{validTarget.AbsoluteUri}";
+                    System.Windows.Automation.AutomationProperties.SetName(link, "打开待办链接");
                     link.Click += (_, _) => OpenUrl(validTarget);
+                    actions.Add(link);
                     AddAction("打开链接", link);
                 }
                 var row = new Border { Margin = new Thickness(0, 0, 0, 2), ContextMenu = options,
@@ -570,6 +586,16 @@ internal sealed class TodoView : Grid
         url.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
         url.SetResourceReference(Control.BorderBrushProperty, IslandTheme.Accent);
         editor.Children.Add(url);
+        var todayKey = DateOnly.FromDateTime(DateTime.Today);
+        var plan = new DatePicker
+        {
+            SelectedDate = (ActivityPanel.Options.CarryTodo ? item?.CarryTo(todayKey) : item)?
+                .ScheduledDay(todayKey).ToDateTime(TimeOnly.MinValue) ?? _day,
+            Margin = new Thickness(0, 5, 0, 0)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(plan, "计划日期");
+        editor.Children.Add(new StackPanel { Orientation = Orientation.Horizontal,
+            Children = { new Label { Content = "计划日期", Target = plan }, plan } });
         var when = item?.Reminder?.LocalDateTime ?? (_day == DateTime.Today ? DateTime.Now.AddMinutes(15) : _day.AddHours(9));
         var today = DateTime.Today;
         var options = Enumerable.Range(0, 366).Select(days => today.AddDays(days)).Append(when.Date).Distinct()
@@ -648,6 +674,7 @@ internal sealed class TodoView : Grid
             string? address = string.IsNullOrWhiteSpace(url.Text) ? null : url.Text.Trim();
             if (address is not null && !TryHttpUrl(address, out _))
             { _status.Text = "链接需以 http:// 或 https:// 开头"; return; }
+            if (plan.SelectedDate is not { } plannedDay) { _status.Text = "请选择计划日期"; return; }
             int mask = 0;
             DateTimeOffset? alert = null;
             if (scheduled)
@@ -660,7 +687,7 @@ internal sealed class TodoView : Grid
             }
             var row = new TodoItem(item?.Id ?? Guid.NewGuid(), title, alert, mask, item?.CompletedAt,
                 item is not null && item.Reminder == alert && item.Weekly == mask ? item.RemindedAt : null, address,
-                item?.StartedAt, item?.EndedAt, item?.PlannedDay ?? DateOnly.FromDateTime(_day), item?.Priority, item?.Color);
+                item?.StartedAt, item?.EndedAt, DateOnly.FromDateTime(plannedDay), item?.Priority, item?.Color);
             if (Replace(row))
             {
                 CancelEditing();
@@ -909,26 +936,30 @@ internal sealed class TodoView : Grid
 
     private void ShowNotes()
     {
-        string file = $"notes/{_day:yyyy-MM-dd}.bin";
+        _leftActions.Visibility = Visibility.Collapsed;
+        _card.Child = null;
+        _status.Text = "";
         string note;
-        try { note = LocalDataStore.ReadProtected<string>(file) ?? ""; }
+        try { note = NotesStore.Load(); }
         catch (Exception) { _status.Text = "无法读取笔记"; return; }
         var editor = new TextBox { Text = note, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            MaxLength = 50000, Padding = new Thickness(12), FontSize = 15,
+            Padding = new Thickness(12), FontSize = 15,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         editor.SetResourceReference(Control.BackgroundProperty, IslandTheme.Surface);
         editor.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
         editor.SetResourceReference(Control.BorderBrushProperty, IslandTheme.Edge);
         editor.TextChanged += (_, _) =>
         {
-            try { LocalDataStore.WriteProtected(file, editor.Text); _status.Text = ""; }
+            try { NotesStore.Save(editor.Text); _status.Text = ""; }
             catch (Exception) { _status.Text = "笔记保存失败"; }
         };
         _card.Child = editor;
-        _leftActions.Visibility = Visibility.Collapsed;
-        TrackEditor(editor);
+        TrackEditor(editor, resumeEditing: true);
         SetEditing(true);
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => editor.Focus()));
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (ReferenceEquals(_editorSurface, editor) && editor.IsVisible) editor.Focus();
+        }));
     }
 
     private static bool TryHttpUrl(string? value, out Uri target) =>
@@ -946,6 +977,11 @@ internal sealed class TodoView : Grid
 
     private bool Commit(TodoItem[] items)
     {
+        if (ActivityPanel.Options.CarryTodo)
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            items = items.Select(item => item.CarryTo(today)).ToArray();
+        }
         if (!_store.Save(items))
         {
             _status.Text = "无法保存待办";

@@ -25,30 +25,31 @@ internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder,
     public DateOnly ScheduledDay(DateOnly today) =>
         PlannedDay ?? (Reminder is { } reminder ? DateOnly.FromDateTime(reminder.LocalDateTime) : today);
 
+    public TodoItem CarryTo(DateOnly today) =>
+        Weekly == 0 && CompletedAt is null && ScheduledDay(today) < today ? this with { PlannedDay = today } : this;
+
     public bool AppearsOn(DateOnly day, DateOnly today, bool carry)
     {
-        bool includeOverdue = carry && day == today;
         if (Weekly == 0)
-        {
-            var scheduled = ScheduledDay(today);
-            return scheduled == day || (includeOverdue && scheduled < day && CompletedAt is null);
-        }
+            return (carry ? CarryTo(today) : this).ScheduledDay(today) == day;
 
         if (Reminder is not { } reminder) return false;
         var first = DateOnly.FromDateTime(reminder.LocalDateTime);
         if (day < first) return false;
-        if ((Weekly & (1 << (int)day.DayOfWeek)) != 0) return true;
-        if (!includeOverdue) return false;
+        bool scheduled = (Weekly & (1 << (int)day.DayOfWeek)) != 0;
+        if (!carry || day > today || today <= first || (Weekly & (1 << (int)today.DayOfWeek)) != 0) return scheduled;
 
         var completed = CompletedAt is { } stamp ? DateOnly.FromDateTime(stamp.LocalDateTime) : (DateOnly?)null;
         // A recurring task represents its latest scheduled occurrence.
-        for (var previous = day.AddDays(-1); previous >= first && day.DayNumber - previous.DayNumber < 7; previous = previous.AddDays(-1))
+        for (var previous = today.AddDays(-1); previous >= first && today.DayNumber - previous.DayNumber < 7; previous = previous.AddDays(-1))
         {
             if ((Weekly & (1 << (int)previous.DayOfWeek)) != 0)
-                return completed is null || completed < previous || completed == today;
+                return completed is null || completed < previous || completed == today
+                    ? day == today || (scheduled && day != previous)
+                    : scheduled;
             if (previous == first) break;
         }
-        return false;
+        return scheduled;
     }
 
     public bool IsDue(DateTimeOffset now)

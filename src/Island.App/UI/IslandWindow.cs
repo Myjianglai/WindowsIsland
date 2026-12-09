@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -181,11 +182,16 @@ internal sealed class IslandWindow : Window
             });
         };
         _tabs.TodoEditingChanged += SetTodoKeyboardFocus;
+        AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(ActivateTextEditor), handledEventsToo: true);
         AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((_, e) =>
         {
             if (e.ChangedButton == MouseButton.Left) _tabs.ReleaseTodoEditorFocus();
         }), handledEventsToo: true);
-        Deactivated += (_, _) => _tabs.ReleaseTodoEditorFocus(outsideWindow: true);
+        Deactivated += (_, _) =>
+        {
+            _tabs.ReleaseTodoEditorFocus(outsideWindow: true);
+            SetTodoKeyboardFocus(false);
+        };
         _tabs.Xiaohongshu.KeyboardRequested += () =>
         {
             if (_webKeyboard) return;
@@ -287,9 +293,11 @@ internal sealed class IslandWindow : Window
         int style = GetWindowLong(_handle, ExtendedStyle);
         if (editing)
         {
-            _beforeTodoEditing = GetForegroundWindow();
             SetWindowLong(_handle, ExtendedStyle, style & ~NoActivateStyle);
-            Activate();
+            var foreground = GetForegroundWindow();
+            if (foreground == _handle) return;
+            _beforeTodoEditing = foreground;
+            if (!Activate()) SetForegroundWindow(_handle);
         }
         else
         {
@@ -297,6 +305,19 @@ internal sealed class IslandWindow : Window
             if (GetForegroundWindow() == _handle && _beforeTodoEditing != IntPtr.Zero && _beforeTodoEditing != _handle)
                 SetForegroundWindow(_beforeTodoEditing);
             _beforeTodoEditing = IntPtr.Zero;
+        }
+    }
+
+    private void ActivateTextEditor(object sender, MouseButtonEventArgs e)
+    {
+        for (var target = e.OriginalSource as DependencyObject; target is not null;
+             target = target is Visual ? VisualTreeHelper.GetParent(target) : LogicalTreeHelper.GetParent(target))
+        {
+            if (target is TextBoxBase { IsReadOnly: false, IsEnabled: true } or PasswordBox { IsEnabled: true })
+            {
+                SetTodoKeyboardFocus(true);
+                return;
+            }
         }
     }
 
