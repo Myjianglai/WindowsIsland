@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
+using Island.App.Providers;
 using Island.Core.Events;
 
 namespace Island.App.Persistence;
@@ -14,7 +16,7 @@ internal enum IslandMotion { Spring, Smooth, Fast, Bouncy, None }
 internal enum IslandMaterial { Solid, Frosted, ClearGlass, TintedGlass, Iridescent, SmokyGlass, Slate }
 internal enum IslandShape { Capsule, Notch, Indicator }
 internal enum MusicPreview { Off, Cover, Rhythm, Track, Lyric }
-internal enum NotchItem { Quotas, Music, System, Clock, Devices, Shelf, Todo }
+internal enum NotchItem { Quotas, Music, System, Clock, Devices, Shelf, Todo, JiraSettlement }
 internal enum IslandWheelAction { None, Pages, Volume }
 internal enum QuotaChartStyle { ProgressBar, Ring }
 internal sealed record PagePreference(IslandPage Page, bool Enabled);
@@ -67,6 +69,7 @@ internal sealed record IslandPreferences
     public QuotaChartStyle ExpandedQuotaChart { get; init; }
     public bool RingInitial { get; init; }
     public bool CompactClock { get; init; }
+    public bool? CompactJiraSettlement { get; init; }
     public bool CompactQuotas { get; init; } = true;
     public bool CompactSystem { get; init; } = true;
     public bool ShowCompactMusic { get; init; } = true;
@@ -99,14 +102,28 @@ internal sealed record IslandPreferences
 
     public static IslandPreferences Load()
     {
+        IslandPreferences preferences;
         try
         {
-            return (JsonSerializer.Deserialize<IslandPreferences>(File.ReadAllBytes(PathOnDisk)) ?? new()).Normalize();
+            preferences = (JsonSerializer.Deserialize<IslandPreferences>(File.ReadAllBytes(PathOnDisk)) ?? new()).Normalize();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            return new();
+            preferences = new();
         }
+
+        if (preferences.CompactJiraSettlement.HasValue) return preferences;
+        try
+        {
+            if (JiraCredentials.Load() is { } account &&
+                JiraSettlementSettings.Load(account.Username).Options is { Enabled: true, Role: not null })
+                return preferences with { CompactJiraSettlement = true };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        {
+            // A damaged legacy Jira setting must not prevent loading the appearance preferences.
+        }
+        return preferences with { CompactJiraSettlement = false };
     }
 
     public void Save() => LocalDataStore.WriteAtomic(PathOnDisk, JsonSerializer.SerializeToUtf8Bytes(Normalize()));

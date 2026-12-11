@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Island.Core/Island.Core.csproj" />
+    <Compile Include="../../src/Island.Mac/AgentOptions.cs" Link="AgentOptions.cs" />
+    <Compile Include="../../src/Island.Mac/AgentApprovals.cs" Link="AgentApprovals.cs" />
+    <Compile Include="../../src/Island.Mac/AgentReminders.cs" Link="AgentReminders.cs" />
+    <Compile Include="../../src/Island.Mac/MacWorkBuddySessions.cs" Link="MacWorkBuddySessions.cs" />
+    <Compile Include="../../src/Island.Mac/AgentInventory.cs" Link="AgentInventory.cs" />
+    <Compile Include="../../src/Island.Mac/AgentHooks.cs" Link="AgentHooks.cs" />
+    <Compile Include="../../src/Island.Mac/AgentMetadata.cs" Link="AgentMetadata.cs" />
+    <Compile Include="../../src/Island.Mac/MemoryMonitor.cs" Link="MemoryMonitor.cs" />
+    <Compile Include="../../src/Island.Mac/ProcessMonitor.cs" Link="ProcessMonitor.cs" />
+    <Compile Include="../../src/Island.Mac/BatteryStatus.cs" Link="BatteryStatus.cs" />
+    <Compile Include="../../src/Island.Mac/ChatClientLauncher.cs" Link="ChatClientLauncher.cs" />
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
+    <Compile Include="../../src/Island.App/Providers/JiraSettlement.cs" Link="Shared/JiraSettlement.cs" />
+    <Compile Include="../../src/Island.App/Providers/JiraCustomQueries.cs" Link="JiraCustomQueries.cs" />
+    <Compile Include="../../src/Island.Mac/JiraQueryStore.cs" Link="JiraQueryStore.cs" />
+    <Compile Include="../../src/Island.App/Providers/JiraCompactHours.cs" Link="JiraCompactHours.cs" />
+    <Compile Include="../../src/Island.App/Providers/JiraClient.cs" Link="JiraClient.cs" />
+    <Compile Include="../../src/Island.App/Providers/JiraTaskSearch.cs" Link="JiraTaskSearch.cs" />
+    <Compile Include="../../src/Island.App/Persistence/JiraFieldPreferences.cs" Link="JiraFieldPreferences.cs" />
+    <Compile Include="../../src/Island.App/Persistence/CalendarStore.cs" Link="CalendarStore.cs" />
+    <Compile Include="../../src/Island.Mac/LocalDataStore.cs" Link="LocalDataStore.cs" />
+  </ItemGroup>
+</Project>

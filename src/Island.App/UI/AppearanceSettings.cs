@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -142,6 +143,8 @@ internal static class AppearanceSettings
             Source = value, Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
         });
         var row = SettingsRows.Row(title, toggle);
+        row.Tag = item;
+        row.ToolTip = value.ToolTip;
         var columns = (Grid)row.Child;
         columns.ColumnDefinitions.Insert(0, new ColumnDefinition { Width = new GridLength(34) });
         Grid.SetColumn(columns.Children[0], 1);
@@ -158,8 +161,9 @@ internal static class AppearanceSettings
         bool Allowed() => canReorder?.Invoke() ?? true;
         void Move(int from, int to)
         {
-            if (from < 0 || to < 0 || to >= order.Count || from == to) return;
-            order.Move(from, to);
+            if (row.Parent is not Panel panel || from == to || to < 0 || to >= panel.Children.Count ||
+                panel.Children[to] is not Border { Tag: T target }) return;
+            order.Move(order.IndexOf(item), order.IndexOf(target));
             refresh();
         }
         AnimatedRowDrag.Attach(row, grip, Move, SettingsRows.Brush("#286FE1"), Allowed);
@@ -168,10 +172,10 @@ internal static class AppearanceSettings
             if (!Allowed() || Keyboard.Modifiers != ModifierKeys.Alt) return;
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             if (key is not (Key.Up or Key.Down)) return;
-            int from = order.IndexOf(item);
-            var panel = row.Parent as Panel;
+            if (row.Parent is not Panel panel) return;
+            int from = panel.Children.IndexOf(row);
             Move(from, from + (key == Key.Up ? -1 : 1));
-            if (panel?.Children[order.IndexOf(item)] is Border moved &&
+            if (panel.Children.OfType<Border>().FirstOrDefault(candidate => Equals(candidate.Tag, item)) is { } moved &&
                 moved.Child is Grid movedColumns && movedColumns.Children[movedColumns.Children.Count - 1] is Button movedGrip)
                 movedGrip.Focus();
             e.Handled = true;

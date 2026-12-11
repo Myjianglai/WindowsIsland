@@ -5,26 +5,29 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using static Island.App.UI.SettingsCards;
+using static Island.Core.SettingsIconPaths;
 using Island.App.Providers;
+using Island.App.Persistence;
+using System.Globalization;
 
 namespace Island.App.UI;
 
 internal static class JiraSettings
 {
+
     public static FrameworkElement Build()
     {
-        var username = new TextBox { Width = 250 };
-        var password = new PasswordBox { Width = 250 };
-        AutomationProperties.SetName(username, "Jira 用户名");
-        AutomationProperties.SetName(password, "Jira 密码");
-        var status = new TextBlock { Foreground = SettingsRows.Muted, TextWrapping = TextWrapping.Wrap };
+        var username = new TextBox();
+        var password = new PasswordBox();
+        var status = Note("输入 Jira 用户名和密码以关联此设备。");
         try
         {
             var saved = JiraCredentials.Load();
             if (saved is not null)
             {
                 username.Text = saved.Username;
-                status.Text = "此 Windows 用户已保存 Jira 凭据。更新配置时请重新输入密码。";
+                status.Text = "凭据已加密保存。修改账号时请重新输入密码。";
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
@@ -32,9 +35,10 @@ internal static class JiraSettings
             status.Text = "无法读取已保存的 Jira 凭据，请重新填写。";
         }
 
-        var save = ActionButton("保存 Jira 账号", "\uE74E");
-        save.HorizontalAlignment = HorizontalAlignment.Left;
-        save.Margin = new Thickness(0, 8, 0, 8);
+        var settlement = new StackPanel();
+        var queries = new StackPanel();
+        RenderSettlement(settlement, queries);
+        var save = PrimaryButton("保存 Jira 账号");
         save.Click += (_, _) =>
         {
             string account = username.Text.Trim();
@@ -48,6 +52,8 @@ internal static class JiraSettings
             {
                 new JiraCredentials(account, secret).Save();
                 password.Clear();
+                RenderSettlement(settlement, queries);
+                JiraSettlementSettings.NotifyChanged();
                 status.Text = "账号已保存，密码已用当前 Windows 用户加密。";
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
@@ -56,17 +62,78 @@ internal static class JiraSettings
             }
         };
 
-        return new StackPanel
+        var credentials = new StackPanel { Children =
         {
-            Children =
+            SectionHeader("Jira 账号", JiraClient.Site, AccountIcon),
+            Field("用户名", username), Field("密码", password), FormFooter(save, status)
+        } };
+        return Page(CardPair(Card(credentials), Card(settlement), 720), queries);
+    }
+
+    private static void RenderSettlement(StackPanel form, StackPanel queries)
+    {
+        form.Children.Clear();
+        queries.Children.Clear();
+        JiraCredentials? account;
+        try { account = JiraCredentials.Load(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        {
+            account = null;
+        }
+
+        if (account is null)
+        {
+            form.Children.Add(SectionHeader("月度岗位汇总", "保存 Jira 账号后可配置。", CalendarIcon));
+            return;
+        }
+
+        var settings = JiraSettlementSettings.Load(account.Username);
+        var period = JiraSettlementPeriod.At(DateTime.Now);
+        var role = new ComboBox
+        {
+            ItemsSource = new[] { "开发", "测试" },
+            SelectedIndex = settings.Options.Role is { } savedRole ? (int)savedRole : -1
+        };
+        var projects = new TextBox { Text = settings.Options.Projects,
+            ToolTip = "逗号分隔，留空查询全部项目" };
+        var rest = new TextBox
+        {
+            Text = settings.RestDays.TryGetValue(period.Key, out decimal days) ? days.ToString(CultureInfo.CurrentCulture) : "0",
+            ToolTip = "不含双休，支持半天"
+        };
+        var feedback = Note("");
+        var save = PrimaryButton("保存月度设置");
+        save.Click += (_, _) =>
+        {
+            try
             {
-                SettingsRows.Row("Jira 站点", new TextBlock { Text = JiraClient.Site, Foreground = SettingsRows.Muted }),
-                SettingsRows.Row("用户名", username),
-                SettingsRows.Row("密码", password),
-                save,
-                status
+                if (JiraCredentials.Load()?.Username != account.Username || JiraSettlementPeriod.At(DateTime.Now) != period)
+                    throw new InvalidOperationException("账号或结算周期已变化，请重新打开设置。");
+                var latest = JiraSettlementSettings.Load(account.Username);
+                var options = latest.Options with
+                {
+                    Role = role.SelectedIndex >= 0 ? (JiraSettlementRole)role.SelectedIndex : null,
+                    Projects = projects.Text.Trim()
+                };
+                options.Validate();
+                if (!decimal.TryParse(rest.Text, NumberStyles.AllowDecimalPoint, CultureInfo.CurrentCulture, out decimal restDays))
+                    throw new ArgumentException("请输入有效的休息天数。");
+                var due = period.DueHours(restDays);
+                latest.RestDays[period.Key] = restDays;
+                (latest with { Options = options }).Save(account.Username);
+                feedback.Text = $"已保存。应结算 {JiraSettlementSnapshot.Format(due)} 小时。";
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException
+                or UnauthorizedAccessException or CryptographicException or JsonException)
+            {
+                feedback.Text = error.Message;
             }
         };
+        form.Children.Add(SectionHeader("月度岗位汇总", $"{period.Caption} · {period.Weekdays} 个工作日", CalendarIcon));
+        form.Children.Add(FieldColumns(Field("岗位", role), Field("额外休息天数", rest)));
+        form.Children.Add(Field("项目范围", projects, "用逗号分隔，留空查询全部项目。"));
+        form.Children.Add(FormFooter(save, feedback));
+        queries.Children.Add(JiraCompactQuerySettings.Build(account.Username));
     }
 
     internal static Button ActionButton(string text, string icon)

@@ -1,3 +1,4 @@
+using Island.Core.Work;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -14,11 +15,17 @@ using Island.App.Providers;
 namespace Island.Mac;
 
 internal sealed record MacPreferences(string Edge = "顶部", bool Light = false, bool Clock = true, string Lyrics = "",
-    bool Clipboard = false, int ClipboardLimit = 30, int Scale = 100, string Shape = "刘海");
+    bool Clipboard = false, int ClipboardLimit = 30, int Scale = 100, string Shape = "刘海",
+    bool CarryTodo = true, bool Pomodoro = false, int PomodoroMinutes = 25,
+    string[]? Pages = null, bool Pinned = false, string Skin = "经典黑", bool Use24Hour = true, bool TodoEnabled = true, bool CompactTopmost = true,
+    int CollapseDelay = 210, bool? CompactJiraSettlement = null);
 
-internal sealed class IslandWindow : Window
+internal sealed partial class IslandWindow : Window
 {
     private readonly TodoStore _todo = new();
+    private bool _todoEditing;
+    private readonly TextBlock _workSummary = Text("");
+    private readonly List<(TodoItem Item, Button Label)> _workLabels = [];
     private readonly Dictionary<(string, string), AgentSession> _sessions = new();
     private readonly List<string> _shelf = [];
     private readonly List<string> _clipboard = [];
@@ -27,11 +34,11 @@ internal sealed class IslandWindow : Window
     private readonly StackPanel _body = new();
     private readonly DockPanel _panel = new();
     private readonly Border _root = new();
-    private readonly DispatcherTimer _collapse;
     private readonly DispatcherTimer _tick;
+    private readonly DispatcherTimer _memoryTick = new() { Interval = TimeSpan.FromSeconds(1) };
     private MacPreferences _prefs = Load<MacPreferences>("preferences.json") ?? new();
     private DateTime _date = DateTime.Today;
-    private string _page = "AI 会话";
+    private string _page = "首页";
     private bool _expanded;
     private bool _polling;
     private bool _mailBusy;
@@ -43,11 +50,13 @@ internal sealed class IslandWindow : Window
     private DateTimeOffset _alertEnd;
     private DateTimeOffset _lastMail;
 
-    public IslandWindow()
+    public IslandWindow(bool preview = false)
     {
+        _previewMode = preview;
         Title = "灵动岛";
         CanResize = false;
         Topmost = true;
+        ShowInTaskbar = false;
         SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         Background = Brushes.Transparent;
@@ -59,16 +68,8 @@ internal sealed class IslandWindow : Window
         _summary.HorizontalAlignment = HorizontalAlignment.Center;
         _summary.VerticalAlignment = VerticalAlignment.Center;
         _summary.Margin = new Thickness(12, 0);
-        _summary.TextTrimming = TextTrimming.CharacterEllipsis;
-        var navigation = new WrapPanel { Margin = new Thickness(0, 0, 0, 9) };
-        foreach (string name in new[] { "AI 会话", "AI 额度", "待办", "音乐", "剪贴板", "文件", "系统", "设备", "消息", "小红书", "设置" })
-            navigation.Children.Add(Button(name, () => SelectPage(name)));
-        DockPanel.SetDock(navigation, Dock.Top);
-        _panel.Children.Add(navigation);
-        _status.Margin = new Thickness(0, 6, 0, 0);
-        DockPanel.SetDock(_status, Dock.Bottom);
-        _panel.Children.Add(_status);
-        _panel.Children.Add(new ScrollViewer { Content = _body });
+        _summary.TextTrimming = TextTrimming.None;
+        BuildChrome();
         DragDrop.SetAllowDrop(_root, true);
         _root.AddHandler(DragDrop.DropEvent, (_, e) =>
         {
@@ -82,20 +83,13 @@ internal sealed class IslandWindow : Window
         foreach (var entry in Load<AgentSession[]>("agent-sessions.json") ?? [])
             _sessions[(entry.Source, entry.Id)] = entry;
         _clipboard.AddRange(Load<string[]>("clipboard.json") ?? []);
-        _collapse = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(210) };
-        _collapse.Tick += (_, _) =>
-        {
-            if (_root.IsPointerOver || FocusManager?.GetFocusedElement() is TextBox) return;
-            _collapse.Stop();
-            ShowCompact();
-        };
-        PointerEntered += (_, _) => { _collapse.Stop(); Expand(); };
-        PointerExited += (_, _) => _collapse.Start();
-        Opened += (_, _) => { ApplyTheme(); ShowCompact(); _ = Poll(); };
+        ConfigureWindowInteraction();
+        Opened += (_, _) => { if(!_previewMode)ConfigureAgentShortcuts(); ApplyTheme(); ShowCompact(); if (!_previewMode) { _ = Poll(); _ = RestoreJiraLogin(); } };
         _tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _tick.Tick += (_, _) => _ = Poll();
-        _tick.Start();
-        Closed += (_, _) => { _tick.Stop(); _collapse.Stop(); };
+        _tick.Tick += (_, _) => { _ = Poll(); if (!_previewMode) { _ = RefreshJiraCompact(); _ = RetryJiraRestore(); } };
+        _memoryTick.Tick += (_, _) => { if (_expanded && (_page is "系统" or "首页")) RefreshMemory(); };
+        if (!_previewMode) { _tick.Start(); _memoryTick.Start(); }
+        Closed += (_, _) => { _agentHotKeys?.Dispose();CloseAgentNotices();_lifetime.Cancel(); _todo.StopTimers(DateTimeOffset.Now); _tick.Stop(); _memoryTick.Stop(); _focusCollapse.Stop(); _hoverExpand.Stop(); };
     }
 
     private static T? Load<T>(string name)
@@ -114,11 +108,27 @@ internal sealed class IslandWindow : Window
         return button;
     }
 
-    private Button ActionButton(string caption, Func<Task> action) => Button(caption, async () =>
+    private Button ActionButton(string caption, Func<Task> action)
     {
-        try { await action(); }
-        catch (Exception ex) { _status.Text = ex.Message; }
-    });
+        var button = new Button { Content = caption, Margin = new Thickness(0, 0, 5, 4) };
+        bool running = false;
+        button.Click += async (_, _) =>
+        {
+            if (running) return;
+            running = true;
+            button.IsEnabled = false;
+            _pendingActions++;
+            try { await action(); }
+            catch (Exception ex) { ReportError(ex); }
+            finally
+            {
+                _pendingActions--;
+                running = false;
+                button.IsEnabled = true;
+            }
+        };
+        return button;
+    }
 
     private static WrapPanel Row(params Control[] items)
     {
@@ -130,58 +140,102 @@ internal sealed class IslandWindow : Window
     private void ApplyTheme()
     {
         if (Application.Current is { } app) app.RequestedThemeVariant = _prefs.Light ? ThemeVariant.Light : ThemeVariant.Dark;
-        _root.Background = new SolidColorBrush(Color.Parse(_prefs.Light ? "#F5F1E9" : "#151B23"));
+        ApplyIslandPalette();
     }
 
     private void ResizeIsland(double width, double height)
     {
-        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
-        if (screen is null) return;
+        if (_dragging) return;
+        var screen = _placement is {} placed ? Screens.ScreenFromPoint(new PixelPoint(placed.CenterX,placed.Top)) ?? Screens.Primary : Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is null) { Width = width * _prefs.Scale / 100d; Height = height * _prefs.Scale / 100d; return; }
         var area = screen.WorkingArea;
         var factor = _prefs.Scale / 100d;
-        Width = Math.Min(width * factor, area.Width / screen.Scaling);
-        Height = Math.Min(height * factor, area.Height / screen.Scaling);
-        int w = (int)(Width * screen.Scaling), h = (int)(Height * screen.Scaling);
-        Position = _prefs.Edge switch
+        // Match the native desktop pixel grid before saving/reusing the center anchor.
+        // Fractional logical sizes can otherwise round differently after a native resize callback.
+        Width = Math.Min(Math.Round(width * factor * DesktopScaling,MidpointRounding.AwayFromZero)/DesktopScaling, area.Width / DesktopScaling);
+        Height = Math.Min(Math.Round(height * factor * DesktopScaling,MidpointRounding.AwayFromZero)/DesktopScaling, area.Height / DesktopScaling);
+        int w = (int)Math.Round(Width * DesktopScaling), h = (int)Math.Round(Height * DesktopScaling);
+        if (_placement is {} saved)
+        {
+            var target=new PixelPoint(Math.Clamp(saved.CenterX-w/2,area.X,Math.Max(area.X,area.Right-w)),Math.Clamp(saved.Top,area.Y,Math.Max(area.Y,area.Bottom-h)));
+            if(Position!=target)Position=target;
+            return;
+        }
+        var docked = _prefs.Edge switch
         {
             "左侧" => new PixelPoint(area.X, area.Y + (area.Height - h) / 2),
             "右侧" => new PixelPoint(area.Right - w, area.Y + (area.Height - h) / 2),
             "底部" => new PixelPoint(area.X + (area.Width - w) / 2, area.Bottom - h),
             _ => new PixelPoint(area.X + (area.Width - w) / 2, area.Y)
         };
+        if(Position!=docked)Position=docked;
     }
 
     private void ShowCompact()
     {
+        _hoverExpand.Stop();
         _expanded = false;
+        Topmost = _prefs.CompactTopmost;
         _root.Padding = new Thickness(0);
-        _root.Child = _summary;
         _root.CornerRadius = new CornerRadius(_prefs.Shape == "胶囊" ? 18 : 7);
-        _summary.IsVisible = _prefs.Shape != "指示条";
+        _summary.IsVisible = true;
         UpdateSummary();
     }
 
     private void UpdateSummary()
     {
-        var agent = _sessions.Values.Where(item => item.State is "运行中" or "待确认").MaxBy(item => item.Time);
-        var now = DateTimeOffset.Now;
-        _summary.Text = now < _alertEnd && _compactAlert is not null ? _compactAlert
-            : agent is not null ? $"●  {agent.Title}"
-            : _prefs.Clock ? now.ToString("M月d日 HH:mm") : "灵动岛";
+        var now = DateTime.Now;
+        var state = CompactPresentation(now);
+        var agentCaption=AgentCompactCaption();
+        var musicLyric = CurrentNeteaseLyric();
+        bool settlement = ShowJiraSettlement && state.Chips.Length > 0;
+        string? context = settlement ? agentCaption ?? musicLyric ?? (_prefs.Clock ? CompactClock(now) : null) : null;
+        if (!settlement && (agentCaption ?? musicLyric) is { } caption) state = (caption, [], false);
+        _summary.Text = state.Caption;
+        ToolTip.SetTip(_summary, _jiraCredentials is null ? "未登录 Jira · 当前时间" :
+            $"Jira · {_jiraCredentials.Username} · {now:yyyy-MM}\n" +
+            (_jiraCompact?.Matches(_jiraCredentials.Username,now,_jiraHoursQuery.Key)==true
+                ? (_jiraCompact.Metrics is null?$"{_jiraCompact.CompletedTasks}/{_jiraCompact.Tasks} 项已完成":_jiraCompact.MetricsCaption())+$" · 更新 {_jiraCompact.UpdatedAt:MM-dd HH:mm:ss}\n" : "") +
+            (_jiraHoursQuery.Items is null?(_completedBasis==CompletedHoursBasis.PlannedDevelopment?"已完成任务的计划开发工时 / 当月计划开发工时":"已完成任务的实际开发工时 / 当月计划开发工时"):"自定义 Jira 统计")+
+            (_jiraSyncError is null?"":"\n同步异常："+_jiraSyncError));
+        if (agentCaption is null && musicLyric is not null) ToolTip.SetTip(_summary, musicLyric);
+        if (settlement)
+        {
+            var tip = SettlementTooltip(now);
+            ToolTip.SetTip(_summary, tip);
+            ToolTip.SetTip(_metricStrip, tip);
+        }
         if (!_expanded)
-            ResizeIsland(_prefs.Shape == "指示条" ? 105 : agent is not null || now < _alertEnd ? 350 : 210,
-                _prefs.Shape == "指示条" ? 5 : 34);
+        {
+            string? note = settlement && _jiraCredentials is { } account && _settlement.Role is not null && _jiraSyncError is not null &&
+                _settlementSnapshot?.Matches(account.Username, _settlement, JiraSettlementPeriod.At(now)) != true
+                ? "同步失败" : null;
+            SetMetricChips(state.Chips, state.Stale, note, context);
+            bool useIcons = state.Chips.Length > 0;
+            Control content = useIcons ? _metricStrip : _summary;
+            if (_root.Child != content) _root.Child = content;
+            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            double factor = _prefs.Scale / 100d;
+            double available = screen is null ? 1000 * factor : screen.WorkingArea.Width / DesktopScaling - 12;
+            double limit = Math.Max(3, Math.Min(1000 * factor, available));
+            content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double width = Math.Min(limit, Math.Max(useIcons ? 52 : 210 * factor, Math.Ceiling(content.DesiredSize.Width) + 4));
+            content.Measure(new Size(width - 2, double.PositiveInfinity));
+            ResizeIsland(width / factor, Math.Max(34, (content.DesiredSize.Height + 8) / factor));
+        }
     }
 
     private void Expand()
     {
+        _hoverExpand.Stop();
         if (_expanded) return;
         _expanded = true;
-        _root.Padding = new Thickness(13);
-        _root.CornerRadius = new CornerRadius(15);
+        Topmost = true;
+        _root.Padding = new Thickness(14, 5, 14, 10);
+        _root.CornerRadius = new CornerRadius(23);
         _root.Child = _panel;
-        ResizeIsland(700, 410);
-        SelectPage(_page);
+        ResizeExpanded();
+        if (_body.Children.Count == 0) SelectPage(_page);
     }
 
     public void Reveal(string? page = null)
@@ -198,10 +252,14 @@ internal sealed class IslandWindow : Window
         _polling = true;
         try
         {
-            bool changed = AgentHooks.ReadEvents(_sessions);
+            bool changed = await PollAgents();
             if (changed && _expanded && _page == "AI 会话") ShowAgents();
             var now = DateTimeOffset.Now;
-            var due = _todo.Items.Where(item => item.IsDue(now)).ToArray();
+            var activeBefore = _todo.Items.FirstOrDefault(item => item.IsTiming)?.Id;
+            if (!_todo.Tick(now)) _status.Text = "工时保存失败，请检查本机存储";
+            if (!_todoEditing && _expanded && _page == "待办" && activeBefore != _todo.Items.FirstOrDefault(item => item.IsTiming)?.Id) ShowTodo();
+            RefreshWorkTime(now);
+            var due = _todo.Items.Where(item => _prefs.TodoEnabled && item.IsDue(now)).ToArray();
             if (due.Length > 0 && _todo.Save(_todo.Items.Select(item => due.Contains(item) ? item with { RemindedAt = now } : item).ToArray()))
             {
                 _compactAlert = $"待办提醒 · {due[0].Title}";
@@ -218,10 +276,12 @@ internal sealed class IslandWindow : Window
                 LocalDataStore.WriteProtected("clipboard.json", _clipboard);
                 if (_expanded && _page == "剪贴板") ShowClipboard();
             }
+            if (!_previewMode) await PollRichClipboard();
             if (_mail.HasValue && now - _lastMail > TimeSpan.FromMinutes(1)) await CheckMail();
+            UpdateLivePages(now);
             UpdateSummary();
         }
-        catch (Exception ex) { if (_expanded) _status.Text = ex.Message; }
+        catch (Exception ex) { if (_expanded) _status.Text = FriendlyError(ex); }
         finally { _polling = false; }
     }
 
@@ -229,9 +289,16 @@ internal sealed class IslandWindow : Window
     {
         _page = page;
         _status.Text = "";
+        _todoEditing = false;
+        _workLabels.Clear();
         _body.Children.Clear();
+        UpdateNavigation();
         switch (page)
         {
+            case "首页": ShowHome(); break;
+            case "日历": ShowCalendar(); break;
+            case "Jira": ShowJiraCreate(); break;
+            case "Jira 任务": ShowJiraTasks(); break;
             case "AI 会话": ShowAgents(); break;
             case "AI 额度": ShowQuota(); break;
             case "待办": ShowTodo(); break;
@@ -248,41 +315,6 @@ internal sealed class IslandWindow : Window
         }
     }
 
-    private void ShowAgents()
-    {
-        _body.Children.Clear();
-        if (_sessions.Count == 0) _body.Children.Add(Text("最近 2 小时没有 Agent 会话。可在设置中安装 Codex 和 Claude Code 钩子。"));
-        foreach (var item in _sessions.Values.OrderByDescending(item => item.Time))
-            _body.Children.Add(Row(ActionButton($"●  {item.Title}", async () =>
-            {
-                if (item.Orca) await MacServices.OpenApp("Orca");
-                else if (item.Source == "Codex" && Guid.TryParse(item.Id, out var id))
-                    await MacServices.Open($"codex://threads/{id:D}");
-                else if (item.Workspace is { } workspace && Directory.Exists(workspace)) await MacServices.Open(workspace);
-                else _status.Text = "没有找到可打开的会话窗口。";
-            }), Text($"{item.Source} · {item.State} · {item.Model ?? "模型未知"} · {item.Time.ToLocalTime():HH:mm}")));
-    }
-
-    private void ShowQuota()
-    {
-        var result = Text("在 Mac 上使用已登录的 Codex CLI 查询额度。");
-        _body.Children.Add(ActionButton("查询 Codex 额度", async () => result.Text = await MacServices.ReadCodexQuota()));
-        _body.Children.Add(result);
-        var claude = new TextBox { Watermark = "Claude 状态栏 JSON 文件路径" };
-        _body.Children.Add(claude);
-        _body.Children.Add(ActionButton("读取 Claude 额度", async () =>
-        {
-            using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(claude.Text?.Trim() ?? ""));
-            if (!json.RootElement.TryGetProperty("rate_limits", out var limits)) throw new IOException("状态文件没有额度字段。");
-            var values = new List<string>();
-            foreach (var window in new[] { ("five_hour", "5 小时"), ("seven_day", "7 天") })
-                if (limits.TryGetProperty(window.Item1, out var slot) && slot.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    slot.TryGetProperty("used_percentage", out var value) && value.TryGetDouble(out var used))
-                    values.Add($"{window.Item2}已用 {used:0.#}%");
-            result.Text = values.Count > 0 ? string.Join(" · ", values) : "未找到可用额度";
-        }));
-    }
-
     private void SaveTodos(IReadOnlyList<TodoItem> list)
     {
         if (!_todo.Save(list)) { _status.Text = _todo.ReadError ?? "无法保存待办。"; return; }
@@ -291,34 +323,16 @@ internal sealed class IslandWindow : Window
 
     private void ReplaceTodo(TodoItem item) => SaveTodos(_todo.Items.Select(row => row.Id == item.Id ? item : row).ToArray());
 
-    private void ShowTodo()
+    private void RefreshWorkTime(DateTimeOffset now)
     {
-        _body.Children.Clear();
-        var date = new DatePicker { SelectedDate = _date };
-        date.SelectedDateChanged += (_, _) => { if (date.SelectedDate is { } day && day.Date != _date) { _date = day.Date; ShowTodo(); } };
-        _body.Children.Add(Row(date, Button("今天", () => { _date = DateTime.Today; ShowTodo(); }),
-            ActionButton("导入 Excel", () => Excel(true)), ActionButton("导出 Excel", () => Excel(false))));
-        var input = new TextBox { Watermark = "添加待办", Width = 260 };
-        void Add()
+        _workSummary.Text = $"{_date:MM-dd} 实际工时 {WorkTime.Format(_todo.WorkedOn(DateOnly.FromDateTime(_date), now))} · 暂停不计时";
+        foreach (var (original, label) in _workLabels)
         {
-            if (input.Text?.Trim() is not { Length: > 0 } title) return;
-            SaveTodos(_todo.Items.Append(new TodoItem(Guid.NewGuid(), title, null, 0, PlannedDay: DateOnly.FromDateTime(_date))).ToArray());
-        }
-        input.KeyDown += (_, e) => { if (e.Key == Key.Enter) Add(); };
-        _body.Children.Add(Row(input, Button("添加", Add), Button("当天笔记", ShowNote)));
-        var dayKey = DateOnly.FromDateTime(_date);
-        foreach (var item in _todo.Items.Where(item => item.Weekly != 0
-                     ? item.VisibleToday(new DateTimeOffset(_date)) && item.Reminder?.LocalDateTime.Date <= _date
-                     : (item.PlannedDay ?? DateOnly.FromDateTime(item.Reminder?.LocalDateTime ?? DateTime.Today)) == dayKey))
-        {
-            bool done = item.IsDone(new DateTimeOffset(_date));
-            bool timing = item.StartedAt.HasValue && !item.EndedAt.HasValue;
-            _body.Children.Add(Row(Button(done ? "✓" : "○", () => ReplaceTodo(item with { CompletedAt = done ? null : DateTimeOffset.Now })),
-                Button(item.DurationMinutes is { } minutes ? $"{item.Title} · {minutes} 分钟" : item.Title, () => EditTodo(item)),
-                Button(timing ? "结束" : "开始", () => ReplaceTodo(timing ? item with { EndedAt = DateTimeOffset.Now }
-                    : item with { StartedAt = DateTimeOffset.Now, EndedAt = null })),
-                Button("↑", () => MoveTodo(item, -1)), Button("↓", () => MoveTodo(item, 1)),
-                Button("删除", () => SaveTodos(_todo.Items.Where(row => row.Id != item.Id).ToArray()))));
+            var item = _todo.Items.FirstOrDefault(row => row.Id == original.Id) ?? original;
+            var caption = item.Sessions.Length == 0 ? item.Title
+                : $"{item.Title} · {(item.IsTiming ? "计时中 " : "累计 ")}{WorkTime.Format(item.Elapsed(now))}";
+            if (label.Content is TextBlock text) text.Text = caption;
+            else label.Content = caption;
         }
     }
 
@@ -334,16 +348,18 @@ internal sealed class IslandWindow : Window
 
     private void ShowNote()
     {
+        _todoEditing = true;
         _body.Children.Clear();
         string name = $"note-{_date:yyyy-MM-dd}.json";
         var note = new TextBox { Text = Load<string>(name) ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 220 };
         note.TextChanged += (_, _) => LocalDataStore.WriteProtected(name, note.Text ?? "");
-        _body.Children.Add(Button("返回待办", ShowTodo));
+        _body.Children.Add(Row(Button("待办", ShowTodo), Button("笔记", ShowNote), Button("日历", ShowCalendar)));
         _body.Children.Add(note);
     }
 
     private void EditTodo(TodoItem item)
     {
+        _todoEditing = true;
         _body.Children.Clear();
         var title = new TextBox { Text = item.Title };
         var reminder = new TextBox { Text = item.Reminder?.ToString("yyyy-MM-dd HH:mm"), Watermark = "提醒时间 yyyy-MM-dd HH:mm" };
@@ -351,6 +367,13 @@ internal sealed class IslandWindow : Window
         var days = new CheckBox[7];
         for (int i = 0; i < days.Length; i++) days[i] = new CheckBox
         { Content = "日一二三四五六"[i].ToString(), IsChecked = (item.Weekly & (1 << i)) != 0 };
+        PageHeading("编辑待办", "标题、日期、提醒与标记");
+        var planned = new CalendarDatePicker { SelectedDate = item.PlannedDay?.ToDateTime(TimeOnly.MinValue) ?? _date };
+        var priority = new ComboBox { ItemsSource = new[] { "无优先级", "高优先级", "中优先级", "低优先级" }, SelectedItem = item.Priority ?? "无优先级" };
+        var color = new ComboBox { ItemsSource = new[] { "无颜色" }.Concat(TodoColors.Keys).ToArray(), SelectedItem = item.Color ?? "无颜色" };
+        _body.Children.Add(SettingRow("计划日期", planned));
+        _body.Children.Add(SettingRow("优先级", priority));
+        _body.Children.Add(SettingRow("颜色", color));
         _body.Children.Add(title);
         _body.Children.Add(reminder);
         _body.Children.Add(link);
@@ -368,7 +391,11 @@ internal sealed class IslandWindow : Window
             if (!string.IsNullOrEmpty(url) && (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
             { _status.Text = "请输入有效的 HTTP 或 HTTPS 链接"; return; }
             int weekly = time.HasValue ? days.Select((box, i) => box.IsChecked == true ? 1 << i : 0).Sum() : 0;
-            ReplaceTodo(item with { Title = text, Reminder = time, Weekly = weekly, Url = url,
+            var current = _todo.Items.FirstOrDefault(row => row.Id == item.Id) ?? item;
+            ReplaceTodo(current with { Title = text, Reminder = time, Weekly = weekly, Url = url,
+                PlannedDay = planned.SelectedDate is { } day ? DateOnly.FromDateTime(day) : null,
+                Priority = priority.SelectedItem as string is "无优先级" ? null : priority.SelectedItem as string,
+                Color = color.SelectedItem as string is "无颜色" ? null : color.SelectedItem as string,
                 RemindedAt = time == item.Reminder && weekly == item.Weekly ? item.RemindedAt : null });
         }), Button("取消", ShowTodo)));
         if (Uri.TryCreate(item.Url, UriKind.Absolute, out var existing) && existing.Scheme is "http" or "https")
@@ -376,6 +403,13 @@ internal sealed class IslandWindow : Window
     }
 
     private async Task Excel(bool import)
+    {
+        _dialogOpen = true;
+        try { await TransferExcel(import); }
+        finally { _dialogOpen = false; }
+    }
+
+    private async Task TransferExcel(bool import)
     {
         var format = new FilePickerFileType("Excel") { Patterns = ["*.xlsx"], AppleUniformTypeIdentifiers = ["org.openxmlformats.spreadsheetml.sheet"] };
         if (import)
@@ -397,44 +431,6 @@ internal sealed class IslandWindow : Window
         }
     }
 
-    private void ShowMusic()
-    {
-        var playing = Text("刷新以读取 Apple Music 或 Spotify。");
-        async Task Refresh()
-        {
-            _track = await MacServices.ReadMusic();
-            var track = _track;
-            if (track is null) { playing.Text = "没有可用的音乐会话"; return; }
-            var line = LocalLyrics.Find(_prefs.Lyrics, track.Title, track.Artist, null, track.App)
-                .LastOrDefault(lyric => lyric.At.TotalSeconds <= track.Position);
-            playing.Text = $"{track.Title} · {track.Artist}\n{line?.Text}";
-        }
-        _body.Children.Add(playing);
-        _body.Children.Add(Row(ActionButton("刷新", Refresh),
-            ActionButton("上一首", async () => { await MacServices.MusicCommand(_track, "previous track"); await Refresh(); }),
-            ActionButton("播放 / 暂停", async () => { await MacServices.MusicCommand(_track, "playpause"); await Refresh(); }),
-            ActionButton("下一首", async () => { await MacServices.MusicCommand(_track, "next track"); await Refresh(); })));
-        var volume = new Slider { Minimum = 0, Maximum = 100, Width = 180, Value = 50 };
-        _body.Children.Add(Row(volume, ActionButton("应用系统音量", async () =>
-            await MacServices.AppleScript($"set volume output volume {(int)volume.Value}"))));
-    }
-
-    private void ShowClipboard()
-    {
-        _body.Children.Clear();
-        _body.Children.Add(Text(_prefs.Clipboard ? "文本剪贴板历史" : "可在设置中启用文本剪贴板记录。"));
-        _body.Children.Add(Button("清空历史", () => { _clipboard.Clear(); LocalDataStore.WriteProtected("clipboard.json", _clipboard); ShowClipboard(); }));
-        foreach (string value in _clipboard)
-        {
-            var preview = value.Replace('\n', ' ');
-            if (preview.Length > 70) preview = preview[..70] + "…";
-            _body.Children.Add(ActionButton(preview, async () =>
-            {
-                if (Clipboard is { } target) { _lastClipboard = value; await target.SetTextAsync(value); }
-            }));
-        }
-    }
-
     private void AddFiles(IEnumerable<IStorageItem> files)
     {
         foreach (var file in files)
@@ -444,38 +440,43 @@ internal sealed class IslandWindow : Window
     private void ShowFiles()
     {
         _body.Children.Clear();
-        _body.Children.Add(Text("把文件拖到岛上，或点击添加。"));
+        PageHeading("文件置物架", "拖入文件临时中转，移除条目不会删除原文件。");
         _body.Children.Add(ActionButton("添加文件", async () =>
         {
             AddFiles(await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { AllowMultiple = true }));
             ShowFiles();
         }));
         foreach (var path in _shelf)
+        {
+            var drag = Button("拖出副本", () => { });
+            drag.AddHandler(InputElement.PointerPressedEvent, async (_, e) =>
+            {
+                if (!e.GetCurrentPoint(drag).Properties.IsLeftButtonPressed) return;
+                e.Handled = true;
+                try
+                {
+                    using IStorageItem? item = Directory.Exists(path)
+                        ? await StorageProvider.TryGetFolderFromPathAsync(path)
+                        : await StorageProvider.TryGetFileFromPathAsync(path);
+                    if (item is null)
+                    {
+                        _status.Text = "原文件已移动或不可访问";
+                        return;
+                    }
+
+                    var transfer = new DataTransfer();
+                    transfer.Add(DataTransferItem.CreateFile(item));
+                    await DragDrop.DoDragDropAsync(e, transfer, DragDropEffects.Copy);
+                }
+                catch (Exception error)
+                {
+                    _status.Text = FriendlyError(error);
+                }
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             _body.Children.Add(Row(ActionButton(Path.GetFileName(path), async () => await MacServices.Open(path)),
                 ActionButton("在 Finder 中显示", async () => await MacServices.Run("/usr/bin/open", "-R", "--", path)),
-                Button("移除", () => { _shelf.Remove(path); ShowFiles(); })));
-    }
-
-    private void ShowSystem(bool device)
-    {
-        var result = Text(device ? "查看本机电池和系统报告的设备信息。" : "查看 CPU、内存和网络系统统计。", 12);
-        _body.Children.Add(ActionButton("刷新", async () =>
-        {
-            if (device)
-            {
-                var battery = MacServices.SummarizeBattery(await MacServices.Run("/usr/bin/pmset", "-g", "batt"));
-                var bt = await MacServices.Run("/usr/sbin/system_profiler", "SPBluetoothDataType", "-detailLevel", "mini");
-                result.Text = $"电脑 · {battery}\n{bt}";
-            }
-            else
-            {
-                var data = await Task.WhenAll(MacServices.Run("/usr/bin/top", "-l", "2", "-n", "0"),
-                    MacServices.Run("/usr/sbin/netstat", "-ibn"), MacServices.Run("/bin/ps", "-axo", "comm,%cpu,%mem", "-r"));
-                result.Text = string.Join('\n', data[0].Split('\n').Where(line => line.StartsWith("CPU usage") ||
-                    line.StartsWith("PhysMem")).TakeLast(2).Concat(data[1].Split('\n').Take(8)).Concat(data[2].Split('\n').Take(7)));
-            }
-        }));
-        _body.Children.Add(result);
+                drag, Button("移除", () => { _shelf.Remove(path); ShowFiles(); })));
+        }
     }
 
     private async Task CheckMail()
@@ -497,60 +498,4 @@ internal sealed class IslandWindow : Window
         finally { _mailBusy = false; }
     }
 
-    private void ShowMessages()
-    {
-        _body.Children.Clear();
-        _body.Children.Add(Row(ActionButton("微信", async () => await MacServices.OpenApp("WeChat")),
-            ActionButton("企业微信", async () => await MacServices.OpenApp("WeCom")),
-            ActionButton("QQ", async () => await MacServices.OpenApp("QQ"))));
-        var host = new TextBox { Watermark = "IMAP 服务器（TLS 993）", Text = _mail?.Host };
-        var address = new TextBox { Watermark = "邮箱地址", Text = _mail?.Address };
-        var password = new TextBox { Watermark = "邮箱授权码", PasswordChar = '●' };
-        _body.Children.Add(host);
-        _body.Children.Add(address);
-        _body.Children.Add(password);
-        _body.Children.Add(Row(ActionButton("连接邮箱", async () =>
-        {
-            if (host.Text?.Trim() is not { Length: > 0 } server || address.Text?.Trim() is not { Length: > 0 } email ||
-                password.Text is not { Length: > 0 } secret) throw new ArgumentException("请填写服务器、邮箱和授权码。");
-            _mail = (server, email, secret);
-            try { await CheckMail(); }
-            catch { _mail = null; throw; }
-        }), ActionButton("刷新邮箱", CheckMail), Button("断开邮箱", () => { _mail = null; _messages = []; ShowMessages(); })));
-        foreach (var message in _messages)
-            _body.Children.Add(Text($"{message.When.ToLocalTime():HH:mm} · {message.Sender}\n{message.Subject}"));
-    }
-
-    private void ShowSettings()
-    {
-        var edge = new ComboBox { ItemsSource = new[] { "顶部", "底部", "左侧", "右侧" }, SelectedItem = _prefs.Edge };
-        var shape = new ComboBox { ItemsSource = new[] { "刘海", "胶囊", "指示条" }, SelectedItem = _prefs.Shape };
-        var light = new CheckBox { Content = "浅色外观", IsChecked = _prefs.Light };
-        var clock = new CheckBox { Content = "收起时显示时钟", IsChecked = _prefs.Clock };
-        var clipboard = new CheckBox { Content = "记录文本剪贴板", IsChecked = _prefs.Clipboard };
-        var lyrics = new TextBox { Text = _prefs.Lyrics, Watermark = "本地歌词目录" };
-        var scale = new Slider { Minimum = 80, Maximum = 140, Value = _prefs.Scale, Width = 160 };
-        _body.Children.Add(Row(edge, shape, light, clock, clipboard, scale));
-        _body.Children.Add(lyrics);
-        _body.Children.Add(Row(ActionButton("保存设置", () =>
-        {
-            _prefs = _prefs with
-            {
-                Edge = edge.SelectedItem as string ?? "顶部", Shape = shape.SelectedItem as string ?? "刘海",
-                Light = light.IsChecked == true, Clock = clock.IsChecked == true, Clipboard = clipboard.IsChecked == true,
-                Lyrics = lyrics.Text?.Trim() ?? "", Scale = (int)scale.Value
-            };
-            LocalDataStore.WriteProtected("preferences.json", _prefs);
-            ApplyTheme();
-            ResizeIsland(700, 410);
-            _status.Text = "已保存";
-            return Task.CompletedTask;
-        }), ActionButton("安装 Agent 钩子", () =>
-        {
-            AgentHooks.Install();
-            _status.Text = "钩子已安装。重启工具，并按 Codex 的提示信任钩子。";
-            return Task.CompletedTask;
-        }), ActionButton("发布页", async () => await MacServices.Open("https://github.com/Myjianglai/WindowsIsland/releases")),
-            Button("退出", () => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown())));
-    }
 }

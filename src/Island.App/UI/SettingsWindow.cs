@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -60,6 +62,36 @@ internal sealed class SettingsWindow : Window
     private readonly GeneralSettings _general;
     private readonly TextBlock _saveError = new() { Foreground = SettingsRows.Brush("#FF8890"),
         TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
+
+    private static FrameworkElement BuildFeedbackPage()
+    {
+        var status = SettingsCards.Note("在浏览器登录对应平台后，可以报告问题或提交功能建议。");
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(status, System.Windows.Automation.AutomationLiveSetting.Polite);
+        var github = IssueCard("GitHub", "公开仓库 · Myjianglai/WindowsIsland", Island.Core.SettingsIconPaths.DiscussionIcon,
+            "https://github.com/Myjianglai/WindowsIsland/issues/new");
+        var gitlab = IssueCard("GitLab", "公司仓库 · 需有项目访问权限", Island.Core.SettingsIconPaths.WorkbenchIcon,
+            "https://gitlab.hd123.com/jianglai/island/-/issues/new");
+        return SettingsCards.Page(SettingsCards.CardPair(github, gitlab, 580), status);
+
+        Border IssueCard(string platform, string detail, string icon, string url)
+        {
+            var button = SettingsCards.PrimaryButton($"在 {platform} 新建 Issue");
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Click += (_, _) =>
+            {
+                try
+                {
+                    using var opened = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    status.Text = "请在浏览器中填写并提交反馈。";
+                }
+                catch (Win32Exception)
+                {
+                    status.Text = $"无法打开浏览器，请在浏览器中访问 {url}";
+                }
+            };
+            return SettingsCards.Card(new StackPanel { Children = { SettingsCards.SectionHeader(platform, detail, icon), button } });
+        }
+    }
 
     public void UpdateDevices(IReadOnlyList<DeviceBattery> devices) => _general.UpdateDevices(devices);
     public void SyncDock(IslandPreferences preferences) => _general.SyncDock(preferences);
@@ -234,7 +266,7 @@ internal sealed class SettingsWindow : Window
         Category("基础", "settings-2");
         var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出");
         var appearance = AddPage("外观", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角");
-        AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置");
+        AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置 Jira 工时 三段式");
         AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
         AddPage("显示器与时钟", "monitor", general, "岛体显示", "屏幕 时钟 时间 歌词");
         AddPage("窗口行为", "mouse-pointer-2", general, "窗口行为", "置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧");
@@ -274,7 +306,9 @@ internal sealed class SettingsWindow : Window
             keywords: "Jira 搜索 筛选 开发人 工单 字段 默认值");
         navigationTarget = pinnedNavigation;
         category = null;
-        var updates = AddPage("版本与更新", "refresh-cw", new ReleaseSettings(() => ExitRequested?.Invoke()), keywords: "下载 检查更新 安装");
+        var updates = AddPage("版本与更新", "refresh-cw", SettingsCards.Page(new ReleaseSettings(() => ExitRequested?.Invoke())),
+            keywords: "下载 检查更新 安装");
+        AddPage("问题反馈", "message-circle", BuildFeedbackPage(), keywords: "建议 Bug Issue GitHub GitLab");
         SettingsOverview.Build(overview,
             [
                 ("岛体外观", "切换主题，调整颜色、透明度和圆角。", "palette", appearance),

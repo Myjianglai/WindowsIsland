@@ -41,11 +41,21 @@ internal sealed class JiraClient
         BaseAddress = new Uri(Site + "/"), Timeout = TimeSpan.FromSeconds(25)
     };
     private readonly JiraCredentials _credentials;
+    private readonly HttpClient _http;
 
     public JiraClient() : this(JiraCredentials.Load()
         ?? throw new InvalidOperationException("请先在「设置 → Jira → 基础配置」保存账号和密码。")) { }
 
-    internal JiraClient(JiraCredentials credentials) => _credentials = credentials;
+    internal JiraClient(JiraCredentials credentials, HttpClient? http = null) { _credentials = credentials; _http = http ?? Http; }
+
+    public async Task<string> CurrentUsername(CancellationToken cancellation = default)
+    {
+        var account = await Send(HttpMethod.Get, Api + "myself", cancellation: cancellation);
+        string username = Text(account["name"]);
+        if (string.IsNullOrWhiteSpace(username) || account["active"]?.GetValue<bool>() == false)
+            throw new InvalidOperationException("Jira 未返回可用的登录账号。");
+        return username;
+    }
 
     public Task<JsonNode> Issue(string key, bool allFields = false) =>
         Send(HttpMethod.Get, Api + $"issue/{key}?fields=" + (allFields
@@ -54,11 +64,118 @@ internal sealed class JiraClient
 
     public async Task<JiraTaskPage> SearchTasks(JiraTaskFilter filter, int startAt, int pageSize)
     {
-        var jql = Uri.EscapeDataString(filter.ToJql());
-        var result = await Send(HttpMethod.Get, Api +
-            $"search?jql={jql}&startAt={startAt}&maxResults={pageSize}&fields={Uri.EscapeDataString(JiraTaskRow.SearchFields + "," + string.Join(",", filter.ExtraColumns ?? []))}");
-        return new JiraTaskPage(Items(result["issues"]).Select(JiraTaskRow.FromIssue).ToArray(),
-            result["total"]?.GetValue<int>() ?? 0);
+        return await SearchTasks(filter.ToJql(),startAt,pageSize,filter.ExtraColumns);
+    }
+
+    public async Task<JiraTaskPage> SearchTasks(string jql,int startAt,int pageSize,string[]? extraColumns=null)
+    {
+        jql=JiraQueryText.Validate(jql);
+        var result=await Send(HttpMethod.Get,Api+$"search?jql={Uri.EscapeDataString(jql)}&validateQuery=true&startAt={startAt}&maxResults={pageSize}&fields={Uri.EscapeDataString(JiraTaskRow.SearchFields+","+string.Join(",",extraColumns??[]))}");
+        return new JiraTaskPage(Items(result["issues"]).Select(JiraTaskRow.FromIssue).ToArray(),result["total"]?.GetValue<int>()??0);
+    }
+
+    public async Task<int> ValidateQuery(string jql,CancellationToken cancellation=default)
+    {
+        var result=await Send(HttpMethod.Get,Api+$"search?jql={Uri.EscapeDataString(JiraQueryText.Validate(jql))}&validateQuery=true&maxResults=1&fields=key",cancellation:cancellation);
+        return result["total"]?.GetValue<int>()??throw new InvalidOperationException("Jira 未返回查询校验结果。");
+    }
+
+    public async Task<JiraSavedFilter[]> FavouriteFilters(CancellationToken cancellation=default)
+    {
+        var result=await Send(HttpMethod.Get,Api+"filter/favourite",cancellation:cancellation);
+        if(result is not JsonArray)throw new InvalidOperationException("Jira 未返回有效的收藏过滤器列表。");
+        return Items(result).Select(item=>new JiraSavedFilter(JiraFilterReference.Id(Text(item["id"])),
+                Text(item["name"]),Text(item["jql"])))
+            .DistinctBy(item=>item.Id).OrderBy(item=>item.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+
+    public async Task<JiraSavedFilter> SavedFilter(string reference,CancellationToken cancellation=default)
+    {
+        string id=JiraFilterReference.Id(reference);
+        JsonNode result;
+        try{result=await Send(HttpMethod.Get,Api+"filter/"+id,cancellation:cancellation);}
+        catch(HttpRequestException error)when(error.StatusCode==HttpStatusCode.NotFound)
+        {throw new InvalidOperationException("该过滤器不存在，或当前 Jira 账号没有查看权限。",error);}
+        catch(HttpRequestException error)when(error.StatusCode==HttpStatusCode.Forbidden)
+        {throw new InvalidOperationException("当前 Jira 账号没有查看该过滤器的权限，请检查过滤器共享设置。",error);}
+        if(Text(result["id"])!=id||string.IsNullOrWhiteSpace(Text(result["name"]))||string.IsNullOrWhiteSpace(Text(result["jql"])))
+            throw new InvalidOperationException("Jira 未返回完整的过滤器条件，原查询未修改。");
+        return new(id,Text(result["name"]),JiraQueryText.Validate(Text(result["jql"])));
+    }
+
+    public async Task<JiraTaskTotals> TaskTotals(string jql,CancellationToken cancellation)
+    {
+        decimal development=0,design=0;
+        await foreach(var issue in SearchHourIssues(JiraQueryText.Validate(jql),"customfield_10110,customfield_10300",cancellation))
+        {development+=ReadHours(issue["fields"]?["customfield_10110"]);design+=ReadHours(issue["fields"]?["customfield_10300"]);}
+        return new(development,design);
+    }
+
+    public async Task<JiraCompactHours> CompactQueryHours(string username,DateTime now,JiraHoursQuery query,CancellationToken cancellation=default)
+    {
+        query.Validate();
+        if(query.Items is not null)
+        {
+            using var limit=new SemaphoreSlim(2);
+            async Task<JiraMetricTotal> Metric(JiraHourMetric item)
+            {
+                await limit.WaitAsync(cancellation);
+                try
+                {
+                    decimal value=0;int count=0;
+                    await foreach(var issue in SearchHourIssues(item.Jql,item.Field=="count"?"key":item.Field,cancellation))
+                    {
+                        count++;
+                        if(item.Field=="count"){value++;continue;}
+                        var field=issue["fields"]?[item.Field];
+                        if(field is null)continue;
+                        if(!decimal.TryParse(Text(field),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var hours)||hours<0)
+                            throw new InvalidOperationException($"「{item.Name}」返回了无效工时，保留上次统计。");
+                        value+=hours;
+                    }
+                    return new(item.Id,item.Name,value,count,item.Field=="count"?"项":"h",item.ShowInCompact);
+                }
+                finally{limit.Release();}
+            }
+            var totals=await Task.WhenAll(query.Items.Select(Metric));
+            return new(username,new DateOnly(now.Year,now.Month,1),0,0,0,0,0,DateTimeOffset.Now,query.Key,totals);
+        }
+        async Task<JiraCompactAccumulator> Sum(string jql,bool completed)
+        {
+            var sum=new JiraCompactAccumulator();
+            await foreach(var issue in SearchHourIssues(jql,"status,customfield_10110,customfield_10106",cancellation))sum.Add(issue,forceCompleted:completed);
+            return sum;
+        }
+        var batches=await Task.WhenAll(Sum(query.PlannedJql,false),Sum(query.CompletedJql,true));
+        return new(username,new DateOnly(now.Year,now.Month,1),batches[1].CompletedPlanned,batches[1].CompletedActual,
+            batches[0].Planned,batches[0].Tasks,batches[1].CompletedTasks,DateTimeOffset.Now,query.Key);
+    }
+
+    public async Task<JiraSettlementSnapshot> SettlementHours(string username,JiraSettlementOptions options,JiraSettlementPeriod period,CancellationToken cancellation=default)
+    {
+        var definitions=options.Components(period);
+        using var limit=new SemaphoreSlim(2);
+        async Task<decimal> Sum(string jql,string field)
+        {
+            await limit.WaitAsync(cancellation);
+            try
+            {
+                decimal total=0;
+                await foreach(var issue in SearchHourIssues(jql,field,cancellation))
+                {
+                    var value=issue["fields"]?[field];if(value is null)continue;
+                    if(!decimal.TryParse(Text(value),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var hours)||hours<0)
+                        throw new InvalidOperationException("Jira 返回了无效的计划工时，保留上次月度统计。");
+                    total+=hours;
+                }
+                return total;
+            }
+            finally{limit.Release();}
+        }
+        var completed=Task.WhenAll(definitions.Select(d=>Sum(d.CompletedJql,d.Field)));
+        var planned=Task.WhenAll(definitions.Select(d=>Sum(d.PlannedJql,d.Field)));
+        await Task.WhenAll(completed,planned);
+        return new(username,options.Key(period),completed.Result.Sum(),planned.Result.Sum(),DateTimeOffset.Now);
     }
 
     public async Task<JiraCatalogField[]> FieldCatalog(CancellationToken cancellation = default)
@@ -91,6 +208,18 @@ internal sealed class JiraClient
             design += ReadHours(issue["fields"]?["customfield_10300"]);
         }
         return new JiraTaskTotals(development, design);
+    }
+
+    public async Task<JiraCompactHours> CompactMonthHours(string username, DateTime now, CancellationToken cancellation = default)
+    {
+        var start = new DateTime(now.Year, now.Month, 1);
+        var end = start.AddMonths(1);
+        string query = $"cf[10108] = {JiraTaskFilter.Quote(username)} AND cf[10205] >= {JiraTaskFilter.Quote(start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))} " +
+            $"AND cf[10205] < {JiraTaskFilter.Quote(end.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))} ORDER BY key ASC";
+        var totals = new JiraCompactAccumulator();
+        await foreach (var issue in SearchHourIssues(query, "status,customfield_10110,customfield_10106", cancellation)) totals.Add(issue);
+        return new(username, DateOnly.FromDateTime(start), totals.CompletedPlanned, totals.CompletedActual,
+            totals.Planned, totals.Tasks, totals.CompletedTasks, DateTimeOffset.Now);
     }
 
     public async Task<JiraMonthlyHoursRow[]> MonthlyTaskHours(string username, DateTime from, DateTime to,
@@ -168,8 +297,10 @@ internal sealed class JiraClient
         for (int start = 0; ;)
         {
             var result = await Send(HttpMethod.Get, Api +
-                $"search?jql={jql}&startAt={start}&maxResults=500&fields={Uri.EscapeDataString(fields)}",
+                $"search?jql={jql}&validateQuery=true&startAt={start}&maxResults=500&fields={Uri.EscapeDataString(fields)}",
                 cancellation: cancellation);
+            if (result["issues"] is not JsonArray || result["total"] is not JsonValue totalValue || !totalValue.TryGetValue<int>(out var reportedTotal) || reportedTotal < 0)
+                throw new InvalidOperationException("Jira 未返回有效的工时分页数据。");
             var issues = Items(result["issues"]).ToArray();
             foreach (var issue in issues)
                 if (seen.Add(Text(issue["key"]))) yield return issue;
@@ -229,7 +360,7 @@ internal sealed class JiraClient
         var path = $"secure/CreateIssueDetails!init.jspa?pid={Uri.EscapeDataString(projectId)}&issuetype={Uri.EscapeDataString(typeId)}";
         using var request = AuthorizedRequest(HttpMethod.Get, path);
         request.Headers.Accept.ParseAdd("text/html");
-        using var response = await Http.SendAsync(request);
+        using var response = await _http.SendAsync(request);
         response.EnsureSuccessStatusCode();
         string html = await response.Content.ReadAsStringAsync();
         var select = Regex.Match(html, $"""<select\b[^>]*\bid\s*=\s*["']{field}["'][^>]*>(?<options>.*?)</select>""",
@@ -281,10 +412,10 @@ internal sealed class JiraClient
         using var request = AuthorizedRequest(method, path);
         request.Headers.Accept.ParseAdd("application/json");
         if (body is not null) request.Content = JsonContent.Create(body);
-        using var response = await Http.SendAsync(request, cancellation);
+        using var response = await _http.SendAsync(request, cancellation);
         var content = await response.Content.ReadAsStringAsync(cancellation);
         if ((int)response.StatusCode is 401 or 403)
-            throw new InvalidOperationException("Jira 拒绝请求，请检查账号密码和项目权限。");
+            throw new HttpRequestException("Jira 拒绝请求，请检查账号密码和项目权限。", null, response.StatusCode);
         JsonNode? data = null;
         if (response.Content.Headers.ContentType?.MediaType == "application/json" && content.Length > 0)
             data = JsonNode.Parse(content);

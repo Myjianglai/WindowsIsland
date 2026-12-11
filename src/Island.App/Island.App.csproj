@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Island</AssemblyName>
-    <Version>0.5.7</Version>
+    <Version>0.5.8</Version>
     <ApplicationIcon>Assets/Island.ico</ApplicationIcon>
     <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
   </PropertyGroup>
@@ -23,5 +23,6 @@
     <ProjectReference Include="../Island.Core/Island.Core.csproj" />
     <EmbeddedResource Include="Licenses/BrimDeck-Apache-2.0.txt" LogicalName="Island.BrimDeckLicense" />
     <EmbeddedResource Include="Licenses/Lucide.txt" LogicalName="Island.LucideLicense" />
+    <EmbeddedResource Include="Licenses/IconPark-Apache-2.0.txt" LogicalName="Island.IconParkLicense" />
   </ItemGroup>
 </Project>

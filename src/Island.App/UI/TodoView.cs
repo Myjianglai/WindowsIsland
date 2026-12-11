@@ -14,6 +14,7 @@ using System.Windows.Threading;
 using Island.App.Persistence;
 using Island.App.Providers;
 using Island.Core.Events;
+using Island.Core.Work;
 using Microsoft.Win32;
 
 namespace Island.App.UI;
@@ -32,6 +33,8 @@ internal sealed class TodoView : Grid
         Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly List<(Button Button, string Name, string Icon)> _tabs = [];
     private readonly Button _excel = ExpandedTabs.MakeButton("");
+    private readonly TextBlock _workSummary = ExpandedTabs.Label("", 11, IslandTheme.Muted);
+    private readonly List<(Guid Id, TextBlock Label, string Title)> _workLabels = [];
     private int _mode;
     private Action? _resetQuickAdd;
     private FrameworkElement? _editorSurface;
@@ -85,6 +88,7 @@ internal sealed class TodoView : Grid
             EditingChanged?.Invoke(true);
         };
     }
+    public void StopTimers() => _store.StopTimers(DateTimeOffset.Now);
     public TodoPreview? GetPreview(DateTimeOffset now) => _store.GetPreview(now, ActivityPanel.Options.CarryTodo);
 
     public TodoView(TodoStore? store = null)
@@ -165,6 +169,7 @@ internal sealed class TodoView : Grid
         left.Children.Add(_leftActions);
         left.Children.Add(_reminderOptions);
         _status.Margin = new Thickness(0, 2, 0, 0);
+        left.Children.Add(_workSummary);
         left.Children.Add(_status);
         Children.Add(left);
         SetRow(_card, 1);
@@ -218,6 +223,10 @@ internal sealed class TodoView : Grid
 
     public void CheckReminders(DateTimeOffset now, Func<IslandEvent, bool> publish)
     {
+        var activeBefore = _store.Items.FirstOrDefault(item => item.IsTiming)?.Id;
+        if (!_store.Tick(now)) _status.Text = "工时保存失败，请检查本机存储";
+        if (activeBefore != _store.Items.FirstOrDefault(item => item.IsTiming)?.Id && !IsEditing) Render();
+        RefreshWorkTime(now);
         if (now.LocalDateTime.Date != _today && !IsEditing)
         {
             var previousDay = _today;
@@ -257,6 +266,9 @@ internal sealed class TodoView : Grid
 
     private void Render()
     {
+        _workLabels.Clear();
+        RefreshWorkTime(DateTimeOffset.Now);
+        _workSummary.Visibility = _mode == 1 ? Visibility.Collapsed : Visibility.Visible;
         if (_mode == 1) return;
         _leftActions.Visibility = _mode == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_mode == 2) { ShowCalendar(); return; }
@@ -325,7 +337,7 @@ internal sealed class TodoView : Grid
     internal FrameworkElement BuildCalendarTodoRow(TodoItem item, DateTime date)
     {
         bool done = item.IsDone(new DateTimeOffset(date));
-        bool timing = item.StartedAt is not null && item.EndedAt is null;
+        bool timing = item.IsTiming;
         var dock = new DockPanel { LastChildFill = true };
         var row = new Border { Child = dock, CornerRadius = new CornerRadius(8), Padding = new Thickness(4, 2, 4, 2),
             Margin = new Thickness(0, 2, 0, 2), BorderThickness = new Thickness(1) };
@@ -371,8 +383,7 @@ internal sealed class TodoView : Grid
         ActionButton("\uE74D", "删除待办", _ => Commit(_store.Items.Where(candidate => candidate.Id != item.Id).ToArray()));
         if (TryHttpUrl(item.Url, out var link)) ActionButton("\uE8A7", "打开待办链接", _ => OpenUrl(link));
         if (!done || timing)
-            ActionButton(timing ? "\uE71A" : "\uE768", timing ? "结束计时" : "开始计时", _ => Update(current => timing
-                ? current with { EndedAt = DateTimeOffset.Now } : current with { StartedAt = DateTimeOffset.Now, EndedAt = null }));
+            ActionButton(timing ? "\uE71A" : "\uE768", timing ? "暂停计时" : "开始 / 继续计时", _ => ToggleTimer(item.Id));
         var flag = ActionButton("\uE7C1", "标记待办", button =>
         {
             var menu = new ContextMenu { PlacementTarget = button };
@@ -416,6 +427,10 @@ internal sealed class TodoView : Grid
         title.ToolTip = item.Title;
         if (done) title.TextDecorations = TextDecorations.Strikethrough;
         ApplyTodoColor(title, item, done);
+        var tracked = (item.Id, title, item.Title);
+        _workLabels.Add(tracked);
+        title.Unloaded += (_, _) => _workLabels.Remove(tracked);
+        RefreshWorkTime(DateTimeOffset.Now);
         dock.Children.Add(title);
         return row;
     }
@@ -472,18 +487,19 @@ internal sealed class TodoView : Grid
                 clock.Click += (_, _) => OpenEditor(item, reminder: true);
                 DockPanel.SetDock(clock, Dock.Right);
                 var start = ExpandedTabs.MakeButton("");
-                start.Content = IconCaption("\uE768", "开始");
-                start.ToolTip = item.StartedAt is null ? "开始计时" : "重新开始计时";
-                start.Click += (_, _) => Replace(item with { StartedAt = DateTimeOffset.Now, EndedAt = null });
+                start.Content = IconCaption("\uE768", item.Sessions.Length == 0 ? "开始" : "继续");
+                start.ToolTip = "开始 / 继续计时，自动暂停其他任务";
+                start.IsEnabled = !done;
+                start.Click += (_, _) => ToggleTimer(item.Id);
                 DockPanel.SetDock(start, Dock.Right);
                 var finish = ExpandedTabs.MakeButton("");
                 finish.SetResourceReference(StyleProperty, "IslandPillButton");
                 finish.Background = SettingsRows.Brush("#C54D61");
                 finish.Foreground = Brushes.White;
-                finish.Content = IconCaption("\uE71A", new TextBlock { Text = "结束", FontSize = 12, Foreground = Brushes.White });
-                finish.ToolTip = item.StartedAt is null ? "请先开始计时" : item.EndedAt is null ? "结束计时" : $"已用 {item.DurationMinutes} 分钟";
-                finish.IsEnabled = item.StartedAt is not null && item.EndedAt is null;
-                finish.Click += (_, _) => Replace(item with { EndedAt = DateTimeOffset.Now });
+                finish.Content = IconCaption("\uE71A", new TextBlock { Text = "暂停", FontSize = 12, Foreground = Brushes.White });
+                finish.IsEnabled = item.IsTiming;
+                finish.Click += (_, _) => ToggleTimer(item.Id);
+                finish.ToolTip = "暂停并保留累计工时";
                 DockPanel.SetDock(finish, Dock.Right);
                 string timerDetails = item.StartedAt is { } startedAt
                     ? $"开始 {startedAt.LocalDateTime:MM-dd HH:mm}" +
@@ -497,6 +513,7 @@ internal sealed class TodoView : Grid
                 var label = ExpandedTabs.Label(titleText, 13, done ? IslandTheme.Muted : IslandTheme.Ink);
                 if (done) label.TextDecorations = TextDecorations.Strikethrough;
                 ApplyTodoColor(label, item, done);
+                _workLabels.Add((item.Id, label, item.Title));
                 body.Content = label;
                 body.ToolTip = $"{item.Title}\n{timerDetails}";
                 body.Click += (_, _) => OpenEditor(item, reminder: false);
@@ -509,7 +526,7 @@ internal sealed class TodoView : Grid
                 }
                 AddAction("设置提醒", clock);
                 AddAction("开始计时", start);
-                AddAction("结束计时", finish);
+                AddAction("暂停计时", finish);
                 var grip = ExpandedTabs.MakeFlatButton("⠿");
                 grip.ToolTip = "按住拖动调整顺序";
                 System.Windows.Automation.AutomationProperties.SetName(grip, $"拖动调整「{item.Title}」的顺序");
@@ -550,6 +567,7 @@ internal sealed class TodoView : Grid
                 row.SetResourceReference(FrameworkElement.StyleProperty, "TodoListRow");
                 rows.Children.Add(row);
             }
+            RefreshWorkTime(DateTimeOffset.Now);
             return new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         }
     }
@@ -685,9 +703,11 @@ internal sealed class TodoView : Grid
                 for (int index = 0; index < repeat.Length; index++)
                     if (repeat[index].IsChecked == true) mask |= 1 << index;
             }
+            var current = _store.Items.FirstOrDefault(candidate => candidate.Id == item?.Id) ?? item;
             var row = new TodoItem(item?.Id ?? Guid.NewGuid(), title, alert, mask, item?.CompletedAt,
                 item is not null && item.Reminder == alert && item.Weekly == mask ? item.RemindedAt : null, address,
-                item?.StartedAt, item?.EndedAt, DateOnly.FromDateTime(plannedDay), item?.Priority, item?.Color);
+                current?.StartedAt, current?.EndedAt, DateOnly.FromDateTime(plannedDay), item?.Priority, item?.Color,
+                current?.WorkSessions, current?.LastObservedAt);
             if (Replace(row))
             {
                 CancelEditing();
@@ -744,6 +764,7 @@ internal sealed class TodoView : Grid
             else button.Background = Brushes.Transparent;
             button.Content = content;
         }
+        _workSummary.Visibility = mode == 1 ? Visibility.Collapsed : Visibility.Visible;
         _progress.Visibility = _counter.Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
         _excel.Visibility = mode == 1 ? Visibility.Collapsed : Visibility.Visible;
         if (mode == 1) ShowNotes();
@@ -970,6 +991,23 @@ internal sealed class TodoView : Grid
     {
         try { Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception) { _status.Text = "无法打开链接"; }
+    }
+
+    private void ToggleTimer(Guid id)
+    {
+        if (!_store.ToggleTimer(id, DateTimeOffset.Now)) { _status.Text = "无法保存工时"; return; }
+        if (!IsEditing) Render();
+        ItemsChanged?.Invoke();
+    }
+
+    private void RefreshWorkTime(DateTimeOffset now)
+    {
+        _workSummary.Text = $"{_day:MM-dd} 实际工时 {WorkTime.Format(_store.WorkedOn(DateOnly.FromDateTime(_day), now))}";
+        _workSummary.ToolTip = "按实际计时日期汇总；暂停不计时。关闭应用或休眠后自动暂停，返回后请继续计时。";
+        foreach (var (id, label, title) in _workLabels)
+            if (_store.Items.FirstOrDefault(item => item.Id == id) is { } item)
+                label.Text = item.Sessions.Length == 0 ? title
+                    : $"{title} · {(item.IsTiming ? "计时中 " : "累计 ")}{WorkTime.Format(item.Elapsed(now))}";
     }
 
     private bool Replace(TodoItem item) => Commit(_store.Items.Any(row => row.Id == item.Id)

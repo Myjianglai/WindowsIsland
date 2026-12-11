@@ -85,7 +85,88 @@ internal sealed class JiraTasksView : DockPanel
         GridLinesVisibility = DataGridGridLinesVisibility.Horizontal, RowHeight = 33,
         EnableRowVirtualization = true, EnableColumnVirtualization = true
     };
-    private JiraTaskFilter? _appliedFilter;
+    private string? _appliedJql;
+    private readonly TextBox _jql = new() { MinWidth = 220, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBox _queryName = new() { Width = 120 };
+    private readonly ComboBox _savedQueries = new() { MinWidth = 130 };
+    private readonly ComboBox _jiraFavourites = new() { MinWidth = 140, DisplayMemberPath = "Name" };
+    private sealed record SavedQuery(string Name, string Jql);
+
+    private static string QueryFile(string user) => "jira-saved-" + Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(user.Trim().ToUpperInvariant()))) + ".bin";
+
+    private StackPanel CustomQueries()
+    {
+        string Account() => (JiraCredentials.Load() ?? throw new InvalidOperationException("请先保存 Jira 账号。")).Username;
+        SavedQuery[] Read(string account) => LocalDataStore.ReadProtected<SavedQuery[]>(QueryFile(account)) ?? [];
+        void Reload(string account) => _savedQueries.ItemsSource = Read(account);
+        _savedQueries.DisplayMemberPath = "Name";
+        _savedQueries.DropDownOpened += (_, _) =>
+        {
+            try { Reload(Account()); } catch (Exception ex) { _feedback.Text = ex.Message; }
+        };
+        _savedQueries.SelectionChanged += (_, _) =>
+        {
+            if (_savedQueries.SelectedItem is SavedQuery saved) { _jql.Text = saved.Jql; _queryName.Text = saved.Name; }
+        };
+        void Action(Panel row, string caption, Func<Task> action)
+        {
+            var button = Button(caption);
+            button.Click += async (_, _) =>
+            {
+                button.IsEnabled = false;
+                try { await action(); }
+                catch (Exception ex) { _feedback.Text = ex.Message; }
+                finally { button.IsEnabled = true; }
+            };
+            row.Children.Add(button);
+        }
+
+        var controls = new WrapPanel { Children = { _savedQueries, _queryName } };
+        Action(controls, "保存为常用查询", async () =>
+        {
+            string account = Account(), name = _queryName.Text.Trim(), jql = JiraQueryText.Validate(_jql.Text);
+            if (name.Length is 0 or > 80) throw new ArgumentException("常用查询名称需为 1–80 个字符。");
+            await new JiraClient().ValidateQuery(jql, System.Threading.CancellationToken.None);
+            if (Account() != account) throw new InvalidOperationException("Jira 账号已切换，请重试。");
+            var entries = Read(account).Where(item => !item.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                .Append(new(name, jql)).ToArray();
+            if (entries.Length > 30) throw new InvalidOperationException("最多可保存 30 条常用查询。");
+            LocalDataStore.WriteProtected(QueryFile(account), entries);
+            Reload(account);
+            _feedback.Text = "常用查询已保存。";
+        });
+        Action(controls, "删除常用查询", () =>
+        {
+            if (_savedQueries.SelectedItem is not SavedQuery selected) return Task.CompletedTask;
+            string account = Account();
+            LocalDataStore.WriteProtected(QueryFile(account), Read(account).Where(item => item != selected).ToArray());
+            Reload(account);
+            return Task.CompletedTask;
+        });
+
+        var reference = new TextBox { Width = 150, ToolTip = "Jira 过滤器链接或 ID" };
+        var imports = new WrapPanel { Children = { _jiraFavourites } };
+        Action(imports, "读取 Jira 收藏", async () =>
+        {
+            string account = Account();
+            var favourites = await new JiraClient().FavouriteFilters();
+            if (Account() == account) _jiraFavourites.ItemsSource = favourites;
+        });
+        imports.Children.Add(reference);
+        Action(imports, "导入过滤器", async () =>
+        {
+            string account = Account();
+            string input = reference.Text.Trim();
+            if (input.Length == 0 && _jiraFavourites.SelectedItem is JiraSavedFilter selected) input = selected.Id;
+            var filter = await new JiraClient().SavedFilter(input);
+            if (Account() != account) throw new InvalidOperationException("Jira 账号已切换，请重试。");
+            _jql.Text = filter.Jql;
+            _queryName.Text = filter.Name;
+            _feedback.Text = "已导入 JQL 草稿，点击查询后生效。";
+        });
+        return new StackPanel { Children = { new TextBlock { Text = "自定义 JQL（留空使用上方筛选）" }, _jql, controls, imports } };
+    }
     private int _startAt;
     private int _total;
     private bool _busy;
@@ -151,7 +232,7 @@ internal sealed class JiraTasksView : DockPanel
         if (_rules.GetValueOrDefault("customfield_10302")?.Filter != false)
             dates.Children.Add(DateRange("计划设计完成时间", _designFrom, _designTo));
         var filterActions = new StackPanel { Orientation = Orientation.Horizontal, Children = { _search, _reset } };
-        var filterArea = new ScrollViewer { Content = new StackPanel { Children = { fields, dates } },
+        var filterArea = new ScrollViewer { Content = new StackPanel { Children = { fields, dates, CustomQueries() } },
             MaxHeight = embedded ? 116 : 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var filters = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(12, 10, 8, 10),
             Margin = new Thickness(0, 0, 0, 12), Child = new StackPanel { Children = { filterArea, filterActions } } };
@@ -216,6 +297,8 @@ internal sealed class JiraTasksView : DockPanel
         _reset.Click += async (_, _) =>
         {
             _resetting = true;
+            _jql.Clear();
+            _savedQueries.SelectedIndex = -1;
             foreach (var box in new[] { _project, _type, _statusFilter, _version, _developer, _assignee }) box.Clear();
             _developmentFrom.SelectedDate = _developmentTo.SelectedDate = _designFrom.SelectedDate = _designTo.SelectedDate = null;
             foreach (var editor in _extraFilters.Values)
@@ -229,8 +312,8 @@ internal sealed class JiraTasksView : DockPanel
             _needsDefault = true;
             await Search();
         };
-        _previous.Click += async (_, _) => await Load(_appliedFilter, Math.Max(0, _startAt - PageSize));
-        _next.Click += async (_, _) => await Load(_appliedFilter, _startAt + PageSize);
+        _previous.Click += async (_, _) => await Load(_appliedJql, Math.Max(0, _startAt - PageSize));
+        _next.Click += async (_, _) => await Load(_appliedJql, _startAt + PageSize);
         _openIssue.Click += (_, _) => OpenSelectedIssue();
         _addTodo.Click += (_, _) => AddSelectedToTodo();
         _grid.SelectionChanged += (_, _) => UpdateButtons();
@@ -532,6 +615,12 @@ internal sealed class JiraTasksView : DockPanel
     private async Task Search()
     {
         if (_busy) return;
+        if (!string.IsNullOrWhiteSpace(_jql.Text))
+        {
+            try { await Load(JiraQueryText.Validate(_jql.Text), 0); }
+            catch (Exception ex) { _feedback.Text = ex.Message; }
+            return;
+        }
         if (_needsDefault)
         {
             try
@@ -578,7 +667,7 @@ internal sealed class JiraTasksView : DockPanel
             Selected("customfield_10108"), Selected("assignee"),
             _developmentFrom.SelectedDate, _developmentTo.SelectedDate, _designFrom.SelectedDate, _designTo.SelectedDate,
             _rules.Values.Where(rule => rule.Visible && !JiraFieldSettings.DefaultColumns.Contains(rule.Id)).Select(rule => rule.Id).ToArray(), extra);
-        await Load(filter, 0, remember: true);
+        await Load(null, 0, filter);
         try { await _loadOptions; }
         catch (Exception) { /* Individual filters display their own load errors. */ }
     }
@@ -632,33 +721,36 @@ internal sealed class JiraTasksView : DockPanel
         _ => ""
     };
 
-    private async Task Load(JiraTaskFilter? filter, int offset, bool remember = false)
+    private async Task Load(string? jql, int offset, JiraTaskFilter? basic = null)
     {
-        if (_busy || filter is null) return;
+        jql ??= basic?.ToJql();
+        if (_busy || jql is null) return;
         _busy = true;
         _feedback.Text = "正在查询 Jira…";
         UpdateButtons();
         try
         {
             var client = new JiraClient();
-            var page = await client.SearchTasks(filter, offset, PageSize);
+            var columns = _rules.Values.Where(rule => rule.Visible && !JiraFieldSettings.DefaultColumns.Contains(rule.Id))
+                .Select(rule => rule.Id).ToArray();
+            var page = await client.SearchTasks(jql, offset, PageSize, columns);
             if (offset > 0 && page.Tasks.Length == 0)
             {
                 offset = page.Total == 0 ? 0 : ((page.Total - 1) / PageSize) * PageSize;
-                page = await client.SearchTasks(filter, offset, PageSize);
+                page = await client.SearchTasks(jql, offset, PageSize, columns);
             }
-            _appliedFilter = filter;
+            _appliedJql = jql;
             _startAt = offset;
             _total = page.Total;
             _grid.ItemsSource = page.Tasks;
             _feedback.Text = page.Tasks.Length == 0 ? "没有符合条件的任务单。"
                 : $"第 {offset + 1}–{offset + page.Tasks.Length} 条 · 共 {_total} 条";
-            if (remember && _username is not null)
+            if (basic is not null && _username is not null)
             {
-                try { JiraFieldPreferences.WriteFilter(_username, filter); }
+                try { JiraFieldPreferences.WriteFilter(_username, basic); }
                 catch (Exception) { _feedback.Text += " · 无法保存本次筛选条件。"; }
             }
-            if (offset == 0 && !_closed) _ = UpdateTotals(client, filter, page.Total);
+            if (offset == 0 && !_closed) _ = UpdateTotals(client, jql, page.Total);
         }
         catch (Exception ex)
         {
@@ -667,7 +759,7 @@ internal sealed class JiraTasksView : DockPanel
         finally { _busy = false; UpdateButtons(); }
     }
 
-    private async Task UpdateTotals(JiraClient client, JiraTaskFilter filter, int count)
+    private async Task UpdateTotals(JiraClient client, string jql, int count)
     {
         _totalsRequest?.Cancel();
         using var request = new CancellationTokenSource();
@@ -676,7 +768,7 @@ internal sealed class JiraTasksView : DockPanel
         _totals.Text = "正在计算全部筛选结果的工时…";
         try
         {
-            var total = count == 0 ? new JiraTaskTotals(0, 0) : await client.TaskTotals(filter, request.Token);
+            var total = count == 0 ? new JiraTaskTotals(0, 0) : await client.TaskTotals(jql, request.Token);
             if (!request.IsCancellationRequested)
             {
                 _totals.SetResourceReference(TextBlock.ForegroundProperty, "JiraPositiveText");

@@ -3,20 +3,39 @@
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>IslandMac</AssemblyName>
-    <Version>0.3.3</Version>
+    <Version>0.3.5</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <NuGetAudit>true</NuGetAudit>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <PackageReference Include="Avalonia.Headless" Version="11.3.23" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <PackageReference Include="Ical.Net" Version="5.2.4" />
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <PackageReference Include="MailKit" Version="5.0.0" />
     <AvaloniaResource Include="Island.png" />
+    <AvaloniaResource Include="Assets/UiIcons/*.svg" />
+    <Content Include="Assets/UiIcons/*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../Island.App/Licenses/IconPark-Apache-2.0.txt" LogicalName="Island.IconParkLicense" />
+    <AvaloniaResource Include="UI/IslandStyles.axaml" />
+    <AvaloniaResource Include="../Island.App/Assets/MessageBrands/*.png" Link="Assets/MessageBrands/%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Island.App/Assets/AgentBrands/*.png" Link="Assets/AgentBrands/%(Filename)%(Extension)" />
     <ProjectReference Include="../Island.Core/Island.Core.csproj" />
     <Compile Include="../Island.App/Persistence/TodoStore.cs" Link="Shared/TodoStore.cs" />
     <Compile Include="../Island.App/Persistence/TodoSpreadsheet.cs" Link="Shared/TodoSpreadsheet.cs" />
+    <Compile Include="../Island.App/Providers/JiraSettlement.cs" Link="Shared/JiraSettlement.cs" />
+    <Compile Include="../Island.App/Providers/JiraCustomQueries.cs" Link="Shared/JiraCustomQueries.cs" />
+    <Compile Include="../Island.App/Providers/JiraCompactHours.cs" Link="Shared/JiraCompactHours.cs" />
+    <Compile Include="../Island.App/Providers/JiraClient.cs" Link="Shared/JiraClient.cs" />
+    <Compile Include="../Island.App/Providers/JiraTaskSearch.cs" Link="Shared/JiraTaskSearch.cs" />
+    <Compile Include="../Island.App/Persistence/JiraFieldPreferences.cs" Link="Shared/JiraFieldPreferences.cs" />
+    <Compile Include="../Island.App/Persistence/CalendarStore.cs" Link="Shared/CalendarStore.cs" />
+    <Compile Include="../Island.App/Providers/NeteaseLyrics.cs" Link="Shared/NeteaseLyrics.cs" />
+    <Compile Include="../Island.App/Providers/LrcLibLyrics.cs" Link="Shared/LrcLibLyrics.cs" />
     <Compile Include="../Island.App/Providers/LocalLyrics.cs" Link="Shared/LocalLyrics.cs" />
   </ItemGroup>
 </Project>

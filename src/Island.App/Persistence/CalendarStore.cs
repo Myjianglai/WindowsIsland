@@ -148,7 +148,7 @@ internal static class CalendarStore
             {
                 var item = (CalendarEvent)occurrence.Source;
                 var start = Local(occurrence.Period.StartTime);
-                var end = occurrence.Period.EndTime is { } finish ? Local(finish) : start;
+                var end = occurrence.Period.EffectiveEndTime is { } finish ? Local(finish) : start;
                 string? link = item.Url?.AbsoluteUri;
                 if (link is null)
                 {

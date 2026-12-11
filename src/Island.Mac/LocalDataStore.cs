@@ -4,7 +4,7 @@ namespace Island.App.Persistence;
 
 internal static class LocalDataStore
 {
-    public static string DirectoryPath { get; } = Path.Combine(
+    public static string DirectoryPath { get; } = Environment.GetEnvironmentVariable("ISLAND_DATA_DIRECTORY") ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "IslandMac");
 
     public static T? ReadProtected<T>(string name)

@@ -1,0 +1,58 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <SolidColorBrush x:Key="IslandInk">#F3F4F6</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandMuted">#A5A8B1</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandSurface">#111217</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandEdge">#31323C</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandTile">#22242E</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandAccent">#B5BEFF</SolidColorBrush>
+    <SolidColorBrush x:Key="IslandAlert">#FF9C91</SolidColorBrush>
+  </Styles.Resources>
+  <Style Selector="Window">
+    <Setter Property="FontFamily" Value="Inter, PingFang SC, Helvetica Neue" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+  </Style>
+  <Style Selector="TextBlock"><Setter Property="Foreground" Value="{DynamicResource IslandInk}" /></Style>
+  <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="{DynamicResource IslandMuted}" /></Style>
+  <Style Selector="Button">
+    <Setter Property="Background" Value="{DynamicResource IslandTile}" />
+    <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="FontWeight" Value="Normal" />
+    <Setter Property="FontSize" Value="12" />
+  </Style>
+  <Style Selector="Button:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource IslandEdge}" />
+    <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+  </Style>
+  <Style Selector="Button.primary"><Setter Property="Background" Value="{DynamicResource IslandAccent}" /><Setter Property="Foreground" Value="#171823" /></Style>
+  <Style Selector="Button.flat"><Setter Property="Background" Value="Transparent" /></Style>
+  <Style Selector="Button.nav"><Setter Property="Width" Value="29" /><Setter Property="Height" Value="29" /><Setter Property="MinHeight" Value="29" /><Setter Property="Padding" Value="6" /><Setter Property="Margin" Value="0" /><Setter Property="Background" Value="Transparent" /></Style>
+  <Style Selector="Button.selected"><Setter Property="Background" Value="{DynamicResource IslandEdge}" /><Setter Property="Foreground" Value="{DynamicResource IslandAccent}" /></Style>
+  <Style Selector="TextBox">
+    <Setter Property="Background" Value="{DynamicResource IslandSurface}" /><Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" /><Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="7" /><Setter Property="Padding" Value="9,7" /><Setter Property="Margin" Value="0,3" /><Setter Property="MinHeight" Value="32" />
+  </Style>
+  <Style Selector="ComboBox"><Setter Property="MinHeight" Value="30" /><Setter Property="CornerRadius" Value="7" /><Setter Property="Background" Value="{DynamicResource IslandTile}" /></Style>
+  <Style Selector="Border.card"><Setter Property="Background" Value="{DynamicResource IslandTile}" /><Setter Property="CornerRadius" Value="12" /><Setter Property="Padding" Value="14" /><Setter Property="Margin" Value="0,0,0,8" /></Style>
+  <Style Selector="Border.outline"><Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="9" /><Setter Property="Padding" Value="8" /><Setter Property="Margin" Value="0,0,0,5" /></Style>
+  <Style Selector="ProgressBar"><Setter Property="Foreground" Value="{DynamicResource IslandAccent}" /><Setter Property="Background" Value="{DynamicResource IslandEdge}" /><Setter Property="MinHeight" Value="4" /></Style>
+  <Style Selector="CheckBox"><Setter Property="FontSize" Value="12" /><Setter Property="MinHeight" Value="30" /></Style>
+  <Style Selector="ScrollViewer"><Setter Property="HorizontalScrollBarVisibility" Value="Disabled" /></Style>
+  <Style Selector="Window.settings TextBlock"><Setter Property="Foreground" Value="{DynamicResource SettingsInk}" /></Style>
+  <Style Selector="Window.settings TextBlock.muted"><Setter Property="Foreground" Value="{DynamicResource SettingsMuted}" /></Style>
+  <Style Selector="Window.settings Button"><Setter Property="Background" Value="{DynamicResource SettingsSurface}" /><Setter Property="Foreground" Value="{DynamicResource SettingsInk}" /><Setter Property="FontSize" Value="12" /></Style>
+  <Style Selector="Window.settings Button.settingsNav"><Setter Property="Background" Value="Transparent" /><Setter Property="CornerRadius" Value="5" /><Setter Property="Padding" Value="9,5" /><Setter Property="MinHeight" Value="34" /><Setter Property="Margin" Value="0" /></Style>
+  <Style Selector="Window.settings Button.settingsNav.selected"><Setter Property="Background" Value="{DynamicResource SettingsSelection}" /></Style>
+  <Style Selector="Window.settings Button:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="{DynamicResource SettingsSelection}" /><Setter Property="Foreground" Value="{DynamicResource SettingsInk}" /></Style>
+  <Style Selector="Window.settings TextBox"><Setter Property="Background" Value="{DynamicResource SettingsSurface}" /><Setter Property="Foreground" Value="{DynamicResource SettingsInk}" /><Setter Property="BorderBrush" Value="{DynamicResource SettingsRule}" /><Setter Property="FontSize" Value="12" /><Setter Property="CornerRadius" Value="2" /></Style>
+  <Style Selector="Window.settings ComboBox"><Setter Property="Background" Value="{DynamicResource SettingsSurface}" /><Setter Property="Foreground" Value="{DynamicResource SettingsInk}" /><Setter Property="BorderBrush" Value="{DynamicResource SettingsRule}" /><Setter Property="CornerRadius" Value="4" /><Setter Property="FontSize" Value="12" /></Style>
+  <Style Selector="Window.settings Border.card"><Setter Property="Background" Value="{DynamicResource SettingsSurface}" /><Setter Property="CornerRadius" Value="7" /><Setter Property="BorderThickness" Value="1" /><Setter Property="BorderBrush" Value="{DynamicResource SettingsRule}" /></Style>
+  <Style Selector="Window.settings Expander.settingsGroup"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="MinHeight" Value="0" /></Style>
+  <Style Selector="Window.settings ToggleSwitch"><Setter Property="MinHeight" Value="25" /><Setter Property="MinWidth" Value="40" /></Style>
+</Styles>

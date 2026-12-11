@@ -6,78 +6,139 @@ using Island.App.Persistence;
 namespace Island.Mac;
 
 internal sealed record AgentSession(string Id, string Source, string Title, string State,
-    DateTimeOffset Time, string? Model, string? Workspace, bool Orca);
+    DateTimeOffset Time, string? Model, string? Workspace, bool Orca,
+    string? TranscriptPath = null, string? LastEvent = null, string? Permission = null,
+    string? Request = null,string? Detail = null,bool DetailOmitted=false,string? Tool=null,
+    string? Answer=null,string? ReplyMarker=null,int HostPid=0,string? HostApp=null,
+    string? Effort=null,bool WorkBuddyGlobal=false,string? Prompt=null);
 
-internal static class AgentHooks
+internal static partial class AgentHooks
 {
     private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly string Events = Path.Combine(LocalDataStore.DirectoryPath, "AgentEvents");
     internal static string CodexHome => Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Home, ".codex");
-    private static string ClaudeHome => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(Home, ".claude");
+    internal static string ClaudeHome => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(Home, ".claude");
 
     public static void Receive(string source)
     {
-        if (source is not ("Codex" or "Claude")) return;
+        if(source is not ("Codex" or "Claude" or "Qwen"))return;
         try
         {
-            using var document = JsonDocument.Parse(Console.In.ReadToEnd());
-            var input = document.RootElement;
-            var id = Read(input, "session_id");
-            var kind = Read(input, "hook_event_name");
-            string? state = kind switch
-            {
-                "UserPromptSubmit" => "运行中", "PermissionRequest" => "待确认", "Stop" or "SessionEnd" => "已完成",
-                "StopFailure" => "出错", "Interrupt" => "已中断", _ => null
-            };
-            if (id is null || state is null) return;
-            var workspace = Read(input, "cwd");
-            var customTitle = source == "Codex" ? ThreadTitle(id) : null;
-            var model = Read(input, "model");
-            bool orca = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ORCA_PANE_KEY"));
-            var session = new AgentSession(id, source, customTitle ?? (workspace is null ? source : Path.GetFileName(workspace.TrimEnd('/'))),
-                state, DateTimeOffset.UtcNow, model, workspace, orca);
-            LocalDataStore.WriteAtomic(Path.Combine(Events, $"{Guid.NewGuid():N}.json"), JsonSerializer.SerializeToUtf8Bytes(session));
+            // Bound input to keep malformed hooks from exhausting the helper process.
+            var buffer=new char[1024*1024+1];int count=0;
+            while(count<buffer.Length){int read=Console.In.Read(buffer,count,buffer.Length-count);if(read==0)break;count+=read;}
+            if(count>1024*1024)return;
+            using var doc=JsonDocument.Parse(new string(buffer,0,count));
+            var item=FromPayload(source,doc.RootElement);
+            if(item is null)return;
+            if(item.Request is not null)LocalDataStore.WriteAtomic(Path.Combine(AgentApprovals.Folder,item.Request+".pending"),[]);
+            LocalDataStore.WriteAtomic(Path.Combine(Events,Guid.NewGuid().ToString("N")+".json"),JsonSerializer.SerializeToUtf8Bytes(item));
+            AgentApprovals.Wait(item,Console.Out);
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        catch(Exception error)when(error is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException){}
     }
 
-    public static bool ReadEvents(Dictionary<(string, string), AgentSession> sessions)
+    internal static AgentSession? FromPayload(string source,JsonElement input)
     {
-        var cutoff = DateTimeOffset.UtcNow.AddHours(-2);
+        var id=Read(input,"session_id");var kind=Read(input,"hook_event_name");
+        if(id is null)return null;
+        var tool=Read(input,"tool_name");
+        bool question=tool is "AskUserQuestion" or "request_user_input" or "ask_user_question";
+        var state=kind switch
+        {
+            "SessionStart"=>"已就绪","UserPromptSubmit" or "PostToolUse"=>"运行中",
+            "PreToolUse"=>question?"等待回答":"运行中","PermissionRequest"=>question?"等待回答":"待确认",
+            "Stop"=>"已完成","SessionEnd"=>"已结束","StopFailure"=>"出错","Interrupt"=>"已中断",
+            "PreCompact"=>"压缩上下文",_=>null
+        };
+        if(state is null)return null;
+        var workspace=Read(input,"cwd");var title=source=="Codex"?ThreadTitle(id):null;
+        var prompt=Read(input,"prompt");
+        if(prompt is not null)
+        {
+            prompt=System.Text.RegularExpressions.Regex.Replace(prompt,@"\s+"," ").Trim();
+            prompt=prompt[..Math.Min(240,prompt.Length)];
+        }
+        if(title is null&&kind=="UserPromptSubmit"&&prompt is {Length:>0})
+            title=(workspace is null?source:Path.GetFileName(workspace.TrimEnd('/')))+" · "+prompt[..Math.Min(32,prompt.Length)];
+        var detail="";string? request=null;bool omitted=false;
+        if(kind=="PermissionRequest"&&!question&&tool is not null&&input.TryGetProperty("tool_input",out var args)&&AgentApprovals.Alive(source))
+        {
+            detail=tool+" · "+workspace+"\n"+args.GetRawText();
+            if(detail.Length>32768){omitted=true;detail=tool+" · 参数过长，请在原应用查看完整请求。";}
+            request=Guid.NewGuid().ToString("N");
+        }
+        if(question)detail="请在原会话查看并回答 Agent 的问题。";
+        var host=MacAgentPlatform.Host();
+        var rawAnswer=Read(input,"last_assistant_message")?.TrimEnd();
+        string? marker=rawAnswer?.Split('\n').LastOrDefault()?.Trim();
+        return new(id,source,title??(workspace is null?source:Path.GetFileName(workspace.TrimEnd('/'))),
+            state,DateTimeOffset.UtcNow,Read(input,"model"),workspace,
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ORCA_PANE_KEY")),
+            Read(input,"transcript_path"),kind,Read(input,"permission_mode"),request,detail,omitted,tool,
+            rawAnswer?[..Math.Min(240,rawAnswer.Length)],marker is "↩" or "…" or "✓"?marker:null,
+            host.Pid,host.App,Read(input,"effort"),Prompt:prompt);
+    }
+
+    public static bool ReadEvents(Dictionary<(string, string), AgentSession> sessions,Action<AgentSession>? received=null)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
         bool changed = false;
         foreach (var key in sessions.Where(row => row.Value.Time < cutoff).Select(row => row.Key).ToArray())
             changed |= sessions.Remove(key);
-        if (!Directory.Exists(Events)) return changed;
+        if (!Directory.Exists(Events))
+        {
+            changed |= RefreshModels(sessions);
+            if (changed) LocalDataStore.WriteProtected("agent-sessions.json", sessions.Values.Select(item=>item with{Request=null,Detail=null,Answer=null,Prompt=null}).ToArray());
+            return changed;
+        }
+        var consumed = new List<string>();
         foreach (string file in Directory.EnumerateFiles(Events, "*.json").OrderBy(File.GetLastWriteTimeUtc).Take(500))
         {
             AgentSession? item;
             try { item = JsonSerializer.Deserialize<AgentSession>(File.ReadAllBytes(file)); }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
             catch (JsonException) { item = null; }
             if (item is not null && item.Time >= cutoff)
             {
+                received?.Invoke(item);
                 var key = (item.Source, item.Id);
                 if (!sessions.TryGetValue(key, out var previous) || previous.Time < item.Time)
                 {
-                    sessions[key] = item with { Model = item.Model ?? previous?.Model, Orca = item.Orca || previous?.Orca == true };
+                    sessions[key] = item with { Title = item.LastEvent is not ("SessionStart" or "UserPromptSubmit") && previous is not null ? previous.Title : item.Title, Model = item.Model ?? previous?.Model, Orca = item.Orca || previous?.Orca == true,
+                        TranscriptPath = item.TranscriptPath ?? previous?.TranscriptPath,
+                        Workspace = item.Workspace ?? previous?.Workspace, Permission = item.Permission ?? previous?.Permission,
+                        HostApp = item.HostApp ?? previous?.HostApp, HostPid = item.HostPid>0?item.HostPid:previous?.HostPid??0, Effort=item.Effort??previous?.Effort, Prompt=item.Prompt??previous?.Prompt };
                     changed = true;
                 }
             }
-            if (changed) LocalDataStore.WriteProtected("agent-sessions.json", sessions.Values.ToArray());
-            File.Delete(file);
+            consumed.Add(file);
         }
-        if (changed) LocalDataStore.WriteProtected("agent-sessions.json", sessions.Values.ToArray());
+        changed |= RefreshModels(sessions);
+        if (changed) LocalDataStore.WriteProtected("agent-sessions.json", sessions.Values.Select(item=>item with{Request=null,Detail=null,Answer=null,Prompt=null}).ToArray());
+        foreach (var file in consumed)
+            try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return changed;
     }
 
-    public static void Install()
+    internal static string QwenHome => Environment.GetEnvironmentVariable("QWEN_CONFIG_DIR") ?? Path.Combine(Home,".qwen");
+    internal static string ConfigPath(string source)=>source switch
+    { "Codex"=>Path.Combine(CodexHome,"hooks.json"),"Claude"=>Path.Combine(ClaudeHome,"settings.json"),"Qwen"=>Path.Combine(QwenHome,"settings.json"),_=>throw new ArgumentException("未知 Agent") };
+    internal static string[] LifecycleEvents(string source)=>source switch
     {
-        if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException("请在 macOS 上安装钩子。");
-        var executable = Environment.ProcessPath ?? throw new IOException("找不到程序路径。");
+        "Codex"=>["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","PermissionRequest","Stop","Interrupt","PreCompact"],
+        "Claude"=>["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","PermissionRequest","Stop","StopFailure","SessionEnd","PreCompact"],
+        "Qwen"=>["UserPromptSubmit","Stop","StopFailure","PermissionRequest","PreCompact","PreToolUse"],
+        _=>throw new ArgumentException("未知 Agent")
+    };
+    public static void Install(IEnumerable<string>? sources=null)
+    {
+        if(!OperatingSystem.IsMacOS())throw new PlatformNotSupportedException("请在 macOS 上安装钩子。");
+        var executable=Environment.ProcessPath??throw new IOException("找不到程序路径。");
         var shellPath = "'" + executable.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
-        InstallFor(Path.Combine(CodexHome, "hooks.json"), shellPath, "Codex",
-            ["UserPromptSubmit", "PermissionRequest", "Stop", "Interrupt"]);
-        InstallFor(Path.Combine(ClaudeHome, "settings.json"), shellPath, "Claude",
-            ["UserPromptSubmit", "PermissionRequest", "Stop", "StopFailure", "SessionEnd"]);
+        foreach(var source in sources??new[]{"Codex","Claude","Qwen"})
+            InstallFor(ConfigPath(source),shellPath,source,LifecycleEvents(source));
     }
 
     private static void InstallFor(string file, string executable, string source, string[] events)
@@ -85,6 +146,18 @@ internal static class AgentHooks
         var root = File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file))!.AsObject() : new JsonObject();
         root["hooks"] ??= new JsonObject();
         var hooks = root["hooks"]!.AsObject();
+        foreach(var pair in hooks.ToArray())
+        {
+            if(pair.Value is not JsonArray groups)continue;
+            foreach(var group in groups.OfType<JsonObject>().ToArray())
+                if(group["hooks"] is JsonArray entries)
+                {
+                    for(int i=entries.Count-1;i>=0;i--)
+                        if(entries[i]?["command"]?.ToString().Contains(" --agent-hook "+source,StringComparison.Ordinal)==true)entries.RemoveAt(i);
+                    if(entries.Count==0)groups.Remove(group);
+                }
+            if(groups.Count==0)hooks.Remove(pair.Key);
+        }
         foreach (var name in events)
         {
             hooks[name] ??= new JsonArray();
@@ -92,7 +165,7 @@ internal static class AgentHooks
             var command = $"{executable} --agent-hook {source}";
             if (groups.OfType<JsonObject>().Any(group => group["hooks"] is JsonArray entries &&
                 entries.OfType<JsonObject>().Any(entry => (string?)entry["command"] == command))) continue;
-            groups.Add(new JsonObject { ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = command }) });
+            groups.Add(new JsonObject { ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = command, ["timeout"] = 60 }) });
         }
         if (File.Exists(file)) File.Copy(file, file + ".island-" + Guid.NewGuid().ToString("N") + ".bak");
         LocalDataStore.WriteAtomic(file, Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));

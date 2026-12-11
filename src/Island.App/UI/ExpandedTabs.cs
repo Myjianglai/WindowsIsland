@@ -97,6 +97,7 @@ internal sealed class ExpandedTabs : DockPanel
         remove => _todo.ItemsChanged -= value;
     }
     public void CheckTodoReminders(DateTimeOffset now, Func<IslandEvent, bool> publish) => _todo.CheckReminders(now, publish);
+    public void StopWorkTimers() => _todo.StopTimers();
     public TodoPreview? GetTodoPreview(DateTimeOffset now) => _todo.GetPreview(now);
     public void TickHome(DateTimeOffset now) => _dashboard.Tick(now.LocalDateTime, _preferences.Use24HourClock,
         IsHomePage ? GetTodoPreview(now) : null);

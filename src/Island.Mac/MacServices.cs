@@ -9,7 +9,10 @@ using MailKit.Security;
 
 namespace Island.Mac;
 
-internal sealed record MusicTrack(string App, string Title, string Artist, double Position, bool Playing);
+internal sealed record MacQuotaSlot(string Key,double Used,long? Reset);
+internal sealed record MacQuotaSnapshot(string Caption,MacQuotaSlot[] Slots);
+
+internal sealed record MusicTrack(string App, string Title, string Artist, double Position, bool Playing, double Duration = 0, string? Artwork = null);
 internal sealed record MailMessage(string Sender, string Subject, DateTimeOffset When);
 
 internal static class MacServices
@@ -42,23 +45,40 @@ internal static class MacServices
     public static Task<string> Open(string path) => Run("/usr/bin/open", "--", path);
     public static Task<string> OpenApp(string name) => Run("/usr/bin/open", "-a", name);
 
+    public static async Task OpenChat(string bundleId, string displayName)
+    {
+        try { await Run("/usr/bin/open", "-b", bundleId); }
+        catch (IOException) { throw new IOException($"无法打开{displayName}，请确认客户端已安装于本机。"); }
+    }
+
     public static async Task<MusicTrack?> ReadMusic()
     {
         foreach (var app in new[] { "Music", "Spotify" })
         {
+            if (app == "Spotify" && !Directory.Exists("/Applications/Spotify.app")) continue;
+            var duration = app == "Spotify" ? "(duration of current track) / 1000" : "duration of current track";
+            var artwork = app == "Spotify" ? """
+                try
+                    set coverUrl to artwork url of current track
+                    if coverUrl is not missing value then set trackInfo to trackInfo & linefeed & coverUrl
+                end try
+                """ : "";
             var output = await AppleScript($"""
                 if application "{app}" is running then
                     tell application "{app}"
                         if player state is not stopped then
-                            return (name of current track) & linefeed & (artist of current track) & linefeed & (player position as text) & linefeed & (player state as text)
+                            set trackInfo to (name of current track) & linefeed & (artist of current track) & linefeed & (player position as text) & linefeed & (player state as text) & linefeed & (({duration}) as text)
+                            {artwork}
+                            return trackInfo
                         end if
                     end tell
                 end if
                 """);
             var fields = output.Split('\n');
-            if (fields.Length != 4) continue;
+            if (fields.Length is not (5 or 6)) continue;
             _ = double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var position);
-            return new MusicTrack(app, fields[0], fields[1], position, fields[3].Trim() == "playing");
+            _ = double.TryParse(fields[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds);
+            return new MusicTrack(app, fields[0], fields[1], position, fields[3].Trim() == "playing", seconds, fields.Length == 6 ? fields[5] : null);
         }
         return null;
     }
@@ -68,6 +88,9 @@ internal static class MacServices
         if (action is not ("playpause" or "next track" or "previous track")) throw new ArgumentException(nameof(action));
         return AppleScript($"tell application \"{(track?.App == "Spotify" ? "Spotify" : "Music")}\" to {action}");
     }
+
+    public static Task<string> SeekMusic(MusicTrack track, double seconds) => AppleScript(
+        $"tell application \"{(track.App == "Spotify" ? "Spotify" : "Music")}\" to set player position to {Math.Clamp(seconds, 0, track.Duration).ToString(CultureInfo.InvariantCulture)}");
 
     public static async Task<MailMessage[]> ReadMail(string host, int port, string address, string password)
     {
@@ -85,7 +108,9 @@ internal static class MacServices
             .OrderByDescending(message => message.When).ToArray();
     }
 
-    public static async Task<string> ReadCodexQuota()
+    public static async Task<string> ReadCodexQuota() => (await ReadCodexQuotaSnapshot()).Caption;
+
+    public static async Task<MacQuotaSnapshot> ReadCodexQuotaSnapshot(string? profileDirectory = null)
     {
         if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException();
         var path = new[] { "/opt/homebrew/bin", "/usr/local/bin", "/Applications/ChatGPT.app/Contents/Resources",
@@ -95,6 +120,7 @@ internal static class MacServices
         if (path is null) throw new IOException("找不到 Codex CLI。");
         var start = new ProcessStartInfo(path, "app-server")
         { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        if (profileDirectory is not null) start.Environment["CODEX_HOME"] = profileDirectory;
         using var process = Process.Start(start) ?? throw new IOException("无法启动 Codex。");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var token = timeout.Token;
@@ -119,13 +145,18 @@ internal static class MacServices
             await process.StandardInput.WriteLineAsync("""{"method":"account/rateLimits/read","id":2}""");
             await process.StandardInput.FlushAsync(token);
             var result = await Receive(2);
-            if (!result.TryGetProperty("rateLimits", out var limits)) return "Codex 未返回额度数据";
+            if (!result.TryGetProperty("rateLimits", out var limits)) return new("Codex 未返回额度数据",[]);
             var values = new List<string>();
+            var slots=new List<MacQuotaSlot>();
             foreach (string name in new[] { "primary", "secondary" })
                 if (limits.TryGetProperty(name, out var slot) && slot.ValueKind == JsonValueKind.Object &&
                     slot.TryGetProperty("usedPercent", out var pct) && pct.TryGetDouble(out var used))
+                {
                     values.Add($"已用 {used:0.#}%");
-            return values.Count == 0 ? "Codex 未返回用量百分比" : string.Join(" · ", values);
+                    long? reset=slot.TryGetProperty("resetsAt",out var resetAt)&&resetAt.TryGetInt64(out var stamp)?stamp:null;
+                    slots.Add(new(name,used,reset));
+                }
+            return new(values.Count == 0 ? "Codex 未返回用量百分比" : string.Join(" · ",values),slots.ToArray());
         }
         finally
         {
@@ -134,6 +165,5 @@ internal static class MacServices
         }
     }
 
-    public static string SummarizeBattery(string text) =>
-        Regex.Match(text, @"\d+%[^\r\n]*") is { Success: true } match ? match.Value.Trim() : "未报告内置电池";
+    public static string SummarizeBattery(string text) => BatteryStatus.Parse(text).Summary;
 }

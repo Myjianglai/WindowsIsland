@@ -1,0 +1,52 @@
+using System.Runtime.InteropServices;
+using Avalonia.Threading;
+
+namespace Island.Mac;
+
+// Carbon registers only the three approval shortcuts, without observing general keyboard input.
+internal sealed class MacAgentHotKeys : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]private struct EventType { public uint Class,Kind; }
+    [StructLayout(LayoutKind.Sequential)]private struct HotKeyId { public uint Signature,Id; }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]private delegate int Handler(IntPtr next,IntPtr evt,IntPtr data);
+    private readonly Handler _handler;
+    private readonly List<IntPtr> _keys=[];
+    private IntPtr _eventHandler;
+    public bool Registered=>_keys.Count-(ClipboardRegistered?1:0)==3;
+    public bool ClipboardRegistered { get; private set; }
+    public MacAgentHotKeys(Action<string> decision, bool approvals = true, Action? clipboard = null)
+    {
+        _handler=(_,evt,_) =>
+        {
+            if(GetEventParameter(evt,0x2D2D2D2D,0x686B6964,IntPtr.Zero,8,IntPtr.Zero,out var id)!=0||id.Signature!=0x49534C44)return -9874;
+            if (id.Id == 4 && clipboard is not null) { Dispatcher.UIThread.Post(clipboard); return 0; }
+            var value=id.Id switch{1=>"allow",2=>"deny",3=>"terminal",_=>null};
+            if(value is null)return -9874;
+            Dispatcher.UIThread.Post(()=>decision(value));return 0;
+        };
+        if(!OperatingSystem.IsMacOS())return;
+        var type=new EventType{Class=0x6B657962,Kind=6};
+        if(InstallEventHandler(GetApplicationEventTarget(),_handler,1,ref type,IntPtr.Zero,out _eventHandler)!=0)return;
+        var codes=new uint[]{16,45,17};
+        for(uint i=0;approvals&&i<3;i++)
+            if(RegisterEventHotKey(codes[i],4096|2048,new(){Signature=0x49534C44,Id=i+1},GetApplicationEventTarget(),0,out var key)==0)_keys.Add(key);
+        if (clipboard is not null && RegisterEventHotKey(9, 4096 | 2048, new(){Signature=0x49534C44,Id=4},
+            GetApplicationEventTarget(), 0, out var clipboardKey) == 0)
+        {
+            _keys.Add(clipboardKey);
+            ClipboardRegistered = true;
+        }
+    }
+    public void Dispose()
+    {
+        foreach(var key in _keys)UnregisterEventHotKey(key);_keys.Clear();
+        if(_eventHandler!=IntPtr.Zero){RemoveEventHandler(_eventHandler);_eventHandler=IntPtr.Zero;}
+    }
+    private const string Carbon="/System/Library/Frameworks/Carbon.framework/Carbon";
+    [DllImport(Carbon)]private static extern IntPtr GetApplicationEventTarget();
+    [DllImport(Carbon)]private static extern int InstallEventHandler(IntPtr target,Handler handler,uint count,ref EventType types,IntPtr data,out IntPtr reference);
+    [DllImport(Carbon)]private static extern int RegisterEventHotKey(uint code,uint modifiers,HotKeyId id,IntPtr target,uint options,out IntPtr reference);
+    [DllImport(Carbon)]private static extern int GetEventParameter(IntPtr evt,uint name,uint type,IntPtr actual,uint size,IntPtr actualSize,out HotKeyId value);
+    [DllImport(Carbon)]private static extern int UnregisterEventHotKey(IntPtr key);
+    [DllImport(Carbon)]private static extern int RemoveEventHandler(IntPtr handler);
+}

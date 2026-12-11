@@ -10,7 +10,7 @@ namespace Island.App.UI;
 internal sealed record ClipboardOptions(bool Images = true, int Keep = 30, int Visible = 8,
     bool Separate = true, bool Shortcut = true, Key Key = Key.W,
     ModifierKeys Modifiers = ModifierKeys.Control | ModifierKeys.Shift, int ClearMinutes = 0, bool Shelf = true,
-    bool AutoPaste = true, bool NearCursor = false, bool PinFirst = true);
+    bool AutoPaste = true, bool NearCursor = false, bool PinFirst = true, bool RichSessionOnly = false);
 
 internal static class ClipboardSettings
 {
@@ -105,6 +105,8 @@ internal static class ClipboardSettings
         };
         historyGroup.Children.Add(SettingsRows.Row("启用剪贴板历史", enabled, grouped: true));
         Toggle(historyGroup, "记录图片", Options.Images, x => Options with { Images = x });
+        Toggle(historyGroup, "新图片、文件和富文本仅保留本次运行", Options.RichSessionOnly,
+            x => Options with { RichSessionOnly = x });
         Stepper(historyGroup, "最多保存几条", 1, 100, () => Options.Keep, x => Options with { Keep = x });
         Toggle(historyGroup, "收藏的条目置顶", Options.PinFirst, x => Options with { PinFirst = x });
         var shortcuts = SettingsRows.Group(opening, "全局快捷键");

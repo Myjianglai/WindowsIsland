@@ -1,5 +1,8 @@
 """Publish self-contained macOS .app ZIPs with Unix executable permissions."""
 
+import platform
+import shutil
+import tempfile
 import argparse
 import hashlib
 import plistlib
@@ -32,7 +35,7 @@ def package(sdk: str, project: Path, output: Path, version: str, rid: str) -> Pa
         "CFBundleVersion": version,
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
-        "NSAppleEventsUsageDescription": "灵动岛需要读取和控制 Apple Music 或 Spotify 的播放状态。",
+        "NSAppleEventsUsageDescription": "灵动岛需要读取和控制 Apple Music、Spotify，或通过全局快捷键控制网易云音乐。",
     })
     executable = publish / "IslandMac"
     with executable.open("rb") as handle:
@@ -60,6 +63,16 @@ def package(sdk: str, project: Path, output: Path, version: str, rid: str) -> Pa
             with bundle.open(info, "w") as target, file.open("rb") as source:
                 while chunk := source.read(1024 * 1024):
                     target.write(chunk)
+    if platform.system() == "Darwin":
+        with tempfile.TemporaryDirectory() as staging:
+            root = Path(staging)
+            bundle_path = root / "Island.app"
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", str(temp), str(root)], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(bundle_path)], check=True)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle_path)], check=True)
+            signed = root / "signed.zip"
+            subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", str(bundle_path), str(signed)], check=True)
+            shutil.copyfile(signed, temp)
     with zipfile.ZipFile(temp) as bundle:
         if bundle.testzip() is not None or not (bundle.getinfo(f"{app}/MacOS/IslandMac").external_attr >> 16) & 0o111:
             raise ValueError(f"Archive validation failed: {rid}")
@@ -84,7 +97,10 @@ def main() -> None:
     lines = []
     for artifact in artifacts:
         with artifact.open("rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            hasher = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                hasher.update(chunk)
+            digest = hasher.hexdigest()
         lines.append(f"{digest}  {artifact.name}")
         print(artifact)
     (output / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -1,0 +1,5 @@
+Ant Design outlined icons. MIT license.
+Selected from Alibaba Iconfont official Ant Design collection
+https://www.iconfont.cn/collections/detail?cid=9402
+Source SVG files
+https://github.com/ant-design/ant-design-icons/tree/master/packages/icons-svg/svg/outlined

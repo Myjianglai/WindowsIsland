@@ -32,6 +32,8 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
         string? Fingerprint = null, DateTimeOffset? AddedAt = null, string? Note = null, bool Bookmarked = false)
     {
         [System.Text.Json.Serialization.JsonIgnore]
+        public bool SessionOnly { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
         public ClipboardFormats.Payload Payload => Content ?? new ClipboardFormats.Payload(Text);
     }
     public string Id => SourceId;
@@ -125,14 +127,16 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
                             if (ClipboardFormats.Finish(captured) is { } content &&
                                 (content.Kind != ClipboardKind.Image || ClipboardSettings.Options.Images))
                             {
-                                changed = Remember(entries, content);
+                                changed = Remember(entries, content, ClipboardSettings.Options.RichSessionOnly && IsRich(content));
                             }
                             break;
                         case Operation.Copy when entryIndex >= 0:
                             var copy = entries[entryIndex].Payload;
                             await OnClipboardAsync(() => { Clipboard.SetDataObject(ClipboardFormats.Create(copy), copy: true); return true; }, cancellationToken);
                             command.Copied?.TrySetResult();
-                            changed = Remember(entries, copy);
+                            bool sessionOnly = entries[entryIndex].SessionOnly ||
+                                ClipboardSettings.Options.RichSessionOnly && IsRich(copy);
+                            changed = Remember(entries, copy, sessionOnly);
                             break;
                         case Operation.Copy:
                             command.Copied?.TrySetException(new InvalidOperationException("剪贴记录已移除"));
@@ -150,7 +154,7 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
                     if (changed)
                     {
                         Trim(entries);
-                        LocalDataStore.WriteProtected(FileName, entries);
+                        LocalDataStore.WriteProtected(FileName, entries.Where(entry => !entry.SessionOnly).ToArray());
                         warning = null;
                         await ReportAsync();
                     }
@@ -207,15 +211,18 @@ internal sealed partial class ClipboardProvider(HwndSource window) : IIslandProv
         }
     }
 
-    internal static bool Remember(List<Entry> entries, ClipboardFormats.Payload payload)
+    private static bool IsRich(ClipboardFormats.Payload payload) => payload.Kind != ClipboardKind.Text ||
+        payload.Html is not null || payload.Rtf is not null || payload.Csv is not null;
+
+    internal static bool Remember(List<Entry> entries, ClipboardFormats.Payload payload, bool sessionOnly = false)
     {
         string hash = Hash(payload);
-        int index = entries.FindIndex(entry => (entry.Fingerprint ?? Hash(entry.Payload)) == hash);
+        int index = entries.FindIndex(entry => entry.SessionOnly == sessionOnly && (entry.Fingerprint ?? Hash(entry.Payload)) == hash);
         if (index == 0)
         {
             return false;
         }
-        var entry = index < 0 ? new Entry(Guid.NewGuid(), "", false, payload, hash, DateTimeOffset.UtcNow)
+        var entry = index < 0 ? new Entry(Guid.NewGuid(), "", false, payload, hash, DateTimeOffset.UtcNow) { SessionOnly = sessionOnly }
             : entries[index] with { AddedAt = DateTimeOffset.UtcNow };
         if (index > 0)
         {

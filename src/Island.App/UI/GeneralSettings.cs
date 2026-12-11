@@ -63,6 +63,8 @@ internal sealed class GeneralSettings : ScrollViewer
         var compactClock = Check(settings.CompactClock);
         var compactDevices = Check(settings.CompactDevices);
         var compactTodo = Check(settings.CompactTodo);
+        var compactJira = Check(settings.CompactJiraSettlement == true);
+        compactJira.ToolTip = "岗位、项目范围和休息天数在「Jira → 基础配置」中设置";
         SettingsRows.Section(compact, "收起样式");
         var shapeOrder = new[] { IslandShape.Notch, IslandShape.Capsule, IslandShape.Indicator };
         var compactContent = new StackPanel();
@@ -88,7 +90,8 @@ internal sealed class GeneralSettings : ScrollViewer
             [NotchItem.Quotas] = ("配额环", compactQuotas), [NotchItem.Music] = ("正在播放的音乐", compactMusic),
             [NotchItem.System] = ("系统监控", compactSystem),
             [NotchItem.Devices] = ("设备与电脑电量", compactDevices), [NotchItem.Clock] = ("时间", compactClock),
-            [NotchItem.Todo] = ("待办提醒", compactTodo)
+            [NotchItem.Todo] = ("待办提醒", compactTodo),
+            [NotchItem.JiraSettlement] = ("Jira 月度工时（三段式）", compactJira)
         };
         compactContent.Children.Add(compactOrder);
         void BuildNotchRows()
@@ -232,6 +235,7 @@ internal sealed class GeneralSettings : ScrollViewer
             compactClock.IsChecked = defaults.CompactClock;
             compactDevices.IsChecked = defaults.CompactDevices;
             compactTodo.IsChecked = defaults.CompactTodo;
+            compactJira.IsChecked = defaults.CompactJiraSettlement == true;
             cover.IsChecked = defaults.ShowMusicCover;
             rhythm.IsChecked = defaults.ShowMusicRhythm;
             preview.SelectedIndex = 2;
@@ -357,6 +361,7 @@ internal sealed class GeneralSettings : ScrollViewer
                 BatteryWarning = _batterySettings.Warning,
                 BatteryCritical = _batterySettings.Critical,
                 CompactTodo = compactTodo.IsChecked == true,
+                CompactJiraSettlement = compactJira.IsChecked == true,
                 ShowMusicCover = cover.IsChecked == true, ShowMusicRhythm = rhythm.IsChecked == true,
                 CompactMusic = preview.SelectedIndex switch { 1 => MusicPreview.Track, 2 => MusicPreview.Lyric, _ => MusicPreview.Off },
                 CompactQuotas = compactQuotas.IsChecked == true, CompactSystem = compactSystem.IsChecked == true,

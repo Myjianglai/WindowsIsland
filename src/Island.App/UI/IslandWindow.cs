@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 
 namespace Island.App.UI;
 
-internal sealed class IslandWindow : Window
+internal sealed partial class IslandWindow : Window
 {
     private const int ExtendedStyle = -20;
     private const int NoActivateStyle = 0x08000000;
@@ -131,6 +131,8 @@ internal sealed class IslandWindow : Window
     }
     public void CheckTodoReminders(Func<IslandEvent, bool> publish)
     {
+        _ = RefreshSettlementAsync();
+        RefreshCustomRotation();
         _tabs.ExpireShelf();
         var now = DateTimeOffset.Now;
         _tabs.TickHome(now);
@@ -271,8 +273,12 @@ internal sealed class IslandWindow : Window
         };
         SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
         SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
+        JiraSettlementSettings.Changed += InvalidateSettlement;
         Closed += (_, _) =>
         {
+            JiraSettlementSettings.Changed -= InvalidateSettlement;
+            _settlementLifetime.Cancel();
+            _tabs.StopWorkTimers();
             _messageBanner.IsOpen = false;
             SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
             SystemEvents.UserPreferenceChanged -= OnSystemThemeChanged;
@@ -344,6 +350,7 @@ internal sealed class IslandWindow : Window
         {
             IslandTheme.Apply(Resources, preferences);
         }
+        bool settlementChanged = (_preferences.CompactJiraSettlement == true) != (preferences.CompactJiraSettlement == true);
         _preferences = preferences.Normalize();
         _todoPreview = _preferences.CompactTodo ? _tabs.GetTodoPreview(DateTimeOffset.Now) : null;
         var scale = _preferences.Scale / 100d;
@@ -360,6 +367,7 @@ internal sealed class IslandWindow : Window
         {
             Display(_state, _banner);
         }
+        if (settlementChanged) InvalidateSettlement();
     }
 
     public bool IsPointerNear(double margin)
@@ -692,16 +700,19 @@ internal sealed class IslandWindow : Window
             return null;
         }
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var settlement = _preferences.CompactJiraSettlement == true ? BuildSettlementPreview() : BuildCustomHoursPreview();
         if (ActivityPanel.Options.Reminder == MessageReminder.Compact && (_messageDemo ?? _tabs.Activity.CompactMessage) is { } message)
         {
             AddCompactSummary(content, message.IconKey ?? message.Source, string.IsNullOrWhiteSpace(message.Subtitle)
                 ? message.Title : $"{message.Title} · {message.Subtitle}", 0, "AccountGreen");
+            if (settlement is not null) content.Children.Add(settlement);
             return content;
         }
         if (_activeAgent is { } agent)
         {
             AddCompactSummary(content, agent.Source, agent.Title, agent.Count, IslandTheme.Accent,
                 agent.State == "待确认");
+            if (settlement is not null) content.Children.Add(settlement);
             return content;
         }
         bool notch = _preferences.Shape == IslandShape.Notch;
@@ -834,6 +845,7 @@ internal sealed class IslandWindow : Window
             label.ToolTip = todo.Description;
             Target(NotchItem.Todo).Children.Add(label);
         }
+        if (settlement is not null) Target(NotchItem.JiraSettlement).Children.Add(settlement);
         if (notch)
         {
             foreach (var item in _preferences.NotchOrder)

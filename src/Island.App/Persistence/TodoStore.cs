@@ -5,17 +5,36 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Island.Core.Work;
 
 namespace Island.App.Persistence;
 
 internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder, int Weekly,
     DateTimeOffset? CompletedAt = null, DateTimeOffset? RemindedAt = null, string? Url = null,
     DateTimeOffset? StartedAt = null, DateTimeOffset? EndedAt = null, DateOnly? PlannedDay = null,
-    string? Priority = null, string? Color = null)
+    string? Priority = null, string? Color = null,
+    WorkSession[]? WorkSessions = null, DateTimeOffset? LastObservedAt = null)
 {
-    public int? DurationMinutes => StartedAt is { } started && EndedAt is { } ended
-        ? Math.Max(0, (int)Math.Round((ended - started).TotalMinutes, MidpointRounding.AwayFromZero))
-        : null;
+    public WorkSession[] Sessions => WorkSessions ?? (StartedAt is { } start
+        ? [new WorkSession(start, EndedAt)] : []);
+    public bool IsTiming => Sessions.Any(session => session.End is null);
+    public TimeSpan Elapsed(DateTimeOffset now) => WorkTime.Total(Sessions, now);
+    public TimeSpan WorkedOn(DateOnly day, DateTimeOffset now) => WorkTime.OnDay(Sessions, day, now, TimeZoneInfo.Local);
+    public int? DurationMinutes => Sessions.Length == 0 ? null
+        : (int)Math.Round(Elapsed(DateTimeOffset.Now).TotalMinutes, MidpointRounding.AwayFromZero);
+
+    public TodoItem Pause(DateTimeOffset now) => !IsTiming ? this : this with
+    {
+        WorkSessions = Sessions.Select(session => session.End is null
+            ? session with { End = now < session.Start ? session.Start : now } : session).ToArray(),
+        EndedAt = now, LastObservedAt = now
+    };
+
+    public TodoItem Begin(DateTimeOffset now) => IsTiming ? this : this with
+    {
+        WorkSessions = Sessions.Append(new WorkSession(now)).ToArray(),
+        StartedAt = now, EndedAt = null, LastObservedAt = now
+    };
 
     public bool IsDone(DateTimeOffset now) => CompletedAt is { } completed
         && (Weekly == 0 || completed.LocalDateTime.Date == now.LocalDateTime.Date);
@@ -79,7 +98,18 @@ internal sealed class TodoStore
     public TodoStore(string file = "todo.bin")
     {
         _file = file;
-        try { Items = LocalDataStore.ReadProtected<List<TodoItem>>(_file) ?? []; }
+        try
+        {
+            Items = LocalDataStore.ReadProtected<List<TodoItem>>(_file) ?? [];
+            // Never charge time while the application was closed. Old active timers need explicit resumption.
+            if (Items.Any(item => item.IsTiming))
+            {
+                var recovered = Items.Select(item => item.IsTiming
+                    ? item.Pause(item.LastObservedAt ?? item.StartedAt ?? DateTimeOffset.Now) : item).ToArray();
+                // Keep the recovered state paused even if the disk is temporarily unwritable.
+                if (!Save(recovered)) Items = recovered;
+            }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
         {
             ReadError = "无法读取待办，请检查本机记录";
@@ -91,8 +121,17 @@ internal sealed class TodoStore
         if (ReadError is not null) return false;
         try
         {
-            LocalDataStore.WriteProtected(_file, items);
-            Items = items;
+            var now = DateTimeOffset.Now;
+            var normalized = items.Select(item =>
+            {
+                var previous = Items.FirstOrDefault(row => row.Id == item.Id);
+                if (item.IsTiming && previous?.IsTiming == true && item.StartedAt == previous.StartedAt &&
+                    previous.LastObservedAt > item.LastObservedAt)
+                    item = item with { LastObservedAt = previous.LastObservedAt };
+                return item.IsDone(now) ? item.Pause(now) : item;
+            }).ToArray();
+            LocalDataStore.WriteProtected(_file, normalized);
+            Items = normalized;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
@@ -101,8 +140,38 @@ internal sealed class TodoStore
         }
     }
 
+    public bool ToggleTimer(Guid id, DateTimeOffset now)
+    {
+        var target = Items.FirstOrDefault(item => item.Id == id);
+        if (target is null || target.IsDone(now)) return false;
+        return Save(Items.Select(item => item.Id == id
+            ? item.IsTiming ? item.Pause(now) : item.Begin(now)
+            : target.IsTiming ? item : item.Pause(now)).ToArray());
+    }
+
+    public bool StopTimers(DateTimeOffset now)
+    {
+        if (!Items.Any(item => item.IsTiming)) return true;
+        return Save(Items.Select(item => item.Pause(item.LastObservedAt is { } seen &&
+            (now - seen > TimeSpan.FromSeconds(60) || now < seen) ? seen : now)).ToArray());
+    }
+
+    public bool Tick(DateTimeOffset now)
+    {
+        var active = Items.Where(item => item.IsTiming).ToArray();
+        if (active.Length == 0 || active.All(item => item.LastObservedAt is { } seen && now >= seen && now - seen < TimeSpan.FromSeconds(15))) return true;
+        return Save(Items.Select(item => !item.IsTiming ? item
+            : item.LastObservedAt is { } seen && (now - seen > TimeSpan.FromSeconds(60) || now < seen)
+                ? item.Pause(seen) : item with { LastObservedAt = now }).ToArray());
+    }
+
+    public TimeSpan WorkedOn(DateOnly day, DateTimeOffset now) =>
+        TimeSpan.FromTicks(Items.Sum(item => item.WorkedOn(day, now).Ticks));
+
     public TodoPreview? GetPreview(DateTimeOffset now, bool carry)
     {
+        if (Items.FirstOrDefault(item => item.IsTiming) is { } active)
+            return new TodoPreview($"计时 {WorkTime.Format(active.Elapsed(now))} · {active.Title}", "当前任务 · 暂停后保留累计工时", false);
         var today = DateOnly.FromDateTime(now.LocalDateTime);
         var pending = Items.Where(item => item.AppearsOn(today, today, carry) && !item.IsDone(now)).ToArray();
         if (pending.Length == 0) return null;
