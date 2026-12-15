@@ -24,7 +24,18 @@ internal sealed class CalendarAgenda : Grid
     private DateTime _month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private DateTime? _selected;
     private DateTime _today = DateTime.Today;
-    private bool? _week;
+    private int? _range;
+    private int _weekOffset;
+    private int _defaultView = CalendarStore.Options.DefaultView;
+
+    private void RestoreView()
+    {
+        _defaultView = CalendarStore.Options.DefaultView;
+        _range = null;
+        _selected = null;
+        _weekOffset = 0;
+        _month = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+    }
     private DateTime _nextRefresh;
     private AgendaEvent[] _reminders = [];
     private DateTime _nextEvaluation;
@@ -37,8 +48,20 @@ internal sealed class CalendarAgenda : Grid
         _newTodo = newTodo;
         _todoRow = todoRow;
         _settings = settings;
-        CalendarStore.Changed += InvalidateAgenda;
-        Loaded += (_, _) => Render();
+        CalendarStore.Changed += () =>
+        {
+            if (_defaultView != CalendarStore.Options.DefaultView) RestoreView();
+            InvalidateAgenda();
+        };
+        IsVisibleChanged += async (_, _) =>
+        {
+            if (!IsVisible) return;
+            if (!IsEditing) RestoreView();
+            Render();
+            if (CalendarStore.Sources.Length == 0) return;
+            try { await CalendarStore.RefreshAsync(); }
+            catch (System.IO.IOException) { /* Cached calendars remain available. */ }
+        };
         Render();
     }
 
@@ -137,10 +160,12 @@ internal sealed class CalendarAgenda : Grid
         Children.Add(agenda);
         Children.Add(month);
         var from = _selected ?? DateTime.Today;
-        int count = _selected.HasValue ? 1 : (_week ?? CalendarStore.Options.WeekView) ? 7 : 2;
+        int view = _range ?? _defaultView;
+        int firstDay = CalendarStore.Options.WeekStart;
+        if (!_selected.HasValue && view == 2) from = from.AddDays(7 * _weekOffset - ((7 + (int)from.DayOfWeek - firstDay) % 7));
+        int count = _selected.HasValue ? 1 : view == 0 ? 2 : 7;
         var events = GetEvents(from, from.AddDays(count));
-        var upcomingHolidays = CalendarStore.Events(from, from.AddDays(60)).Where(item => item.AllDay &&
-            (item.Title.Contains("假期") || item.Title.Contains("放假") || item.Title == "元旦" || item.Title == "春节")).ToArray();
+        var holidayEvents = CalendarStore.Events(from, from.AddDays(67));
         var agendaHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
         var settings = Button("⚙", "日历设置", _settings, flat: true);
         var refresh = ExpandedTabs.MakeFlatButton("↻");
@@ -152,11 +177,11 @@ internal sealed class CalendarAgenda : Grid
             catch (Exception ex) { refresh.ToolTip = ex.Message; }
             finally { refresh.IsEnabled = true; }
         };
-        var range = Button(_selected.HasValue ? "返回近期" : count == 7 ? "未来 7 天" : "近两日", "切换日程视图",
+        var range = Button(_selected.HasValue ? "返回近期" : view == 2 ? "周视图" : count == 7 ? "未来 7 天" : "近两日", "切换日程视图",
             () =>
             {
                 if (_selected.HasValue) _selected = null;
-                else _week = count == 2;
+                else _range = (view + 1) % 3;
                 Render();
             }, flat: true);
         foreach (var control in new[] { settings, refresh, range })
@@ -169,6 +194,14 @@ internal sealed class CalendarAgenda : Grid
         agendaHeader.Children.Add(updatedLabel);
         DockPanel.SetDock(agendaHeader, Dock.Top);
         agenda.Children.Add(agendaHeader);
+        if (view == 2 && !_selected.HasValue)
+        {
+            Children.Remove(month);
+            SetColumnSpan(agenda, 2);
+            agenda.Margin = new Thickness(0);
+            RenderWeek(agenda, from, events);
+            return;
+        }
         var list = new StackPanel();
         for (int i = 0; i < count; i++)
         {
@@ -182,14 +215,16 @@ internal sealed class CalendarAgenda : Grid
             string lunar = CalendarStore.LunarDateText(day);
             string label = CalendarStore.DayLabel(day);
             var summary = lunar == "" ? label : label == CalendarStore.DayLabel(day, lunarOnly: true) ? lunar : $"{lunar} · {label}";
-            if (day == DateTime.Today && upcomingHolidays.FirstOrDefault(item => item.Start.Date > day) is { } holiday)
-                summary += $" · {(holiday.Start.Date - day).Days} 天后{holiday.Title}" +
-                    ((holiday.End.Date - holiday.Start.Date).Days > 1 ? $" · 共 {(holiday.End.Date - holiday.Start.Date).Days} 天" : "");
+            var arrangement = CalendarStore.HolidayOn(day, holidayEvents);
+            if (arrangement is not null) summary = lunar + " · " + arrangement.Description;
+            if (day == DateTime.Today && Enumerable.Range(1, 60).Select(offset => CalendarStore.HolidayOn(day.AddDays(offset), holidayEvents))
+                .FirstOrDefault(entry => entry is { Off: true } && entry.Start > day) is { } holiday)
+                summary += $" · {(holiday.Start - day).Days} 天后{holiday.Name} · 共 {holiday.Days} 天";
             list.Children.Add(ExpandedTabs.Label(summary, 12, IslandTheme.CalendarMuted));
             var visible = events.Where(item => item.Start < day.AddDays(1) && (item.Start >= day || item.End > day)).ToArray();
             var todos = _todos(day);
             var displayedTodos = new System.Collections.Generic.HashSet<Guid>();
-            if (visible.Length == 0 && todos.Length == 0)
+            if (visible.Length == 0 && todos.Length == 0 && arrangement is null)
             {
                 var empty = ExpandedTabs.Label("没有日程", 13, IslandTheme.CalendarMuted);
                 empty.Margin = new Thickness(0, 7, 0, 4);
@@ -254,7 +289,6 @@ internal sealed class CalendarAgenda : Grid
         DockPanel.SetDock(monthHead, Dock.Top);
         month.Children.Add(monthHead);
         var cells = new UniformCalendarGrid(CalendarStore.Options.WeekNumbers ? 8 : 7);
-        int firstDay = CalendarStore.Options.FirstDay == 2 ? 0 : 1;
         string[] days = ["日", "一", "二", "三", "四", "五", "六"];
         if (CalendarStore.Options.WeekNumbers) cells.Children.Add(ExpandedTabs.Label("周", 11, IslandTheme.Muted));
         for (int i = 0; i < 7; i++) cells.Children.Add(Centered(days[(firstDay + i) % 7], 12, IslandTheme.Muted));
@@ -268,17 +302,20 @@ internal sealed class CalendarAgenda : Grid
             bool chosen = day == (_selected ?? DateTime.Today);
             var dayNumber = Centered(day.Day.ToString(), 15, day.Month == _month.Month ? IslandTheme.Ink : IslandTheme.Muted);
             dayNumber.FontWeight = FontWeights.SemiBold;
-            var festival = monthEvents.FirstOrDefault(item => item.AllDay && item.Start.Date == day)?.Title ?? CalendarStore.DayLabel(day);
+            var holidayDay = CalendarStore.HolidayOn(day, monthEvents);
+            var festival = holidayDay?.Name ?? monthEvents.FirstOrDefault(item => item.AllDay && item.Start.Date == day)?.Title ?? CalendarStore.DayLabel(day);
             var subtitle = Centered(festival, 12, festival == CalendarStore.DayLabel(day, lunarOnly: true) ? IslandTheme.CalendarMuted : IslandTheme.CalendarAccent);
             subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
             bool hasTodo = _hasTodo(day);
             string dateLabel = hasTodo ? $"{day:yyyy-MM-dd} · 有待办" : day.ToString("yyyy-MM-dd");
+            if (holidayDay is not null) dateLabel += " · " + holidayDay.Description;
             var cell = Button("", dateLabel, () =>
             {
                 ShowTodoDay(day);
                 DaySelected?.Invoke(day);
             });
             var dayHeader = new Grid { Children = { dayNumber } };
+            if (holidayDay is not null) dayHeader.Children.Add(HolidayBadge(holidayDay, chosen));
             if (hasTodo) dayHeader.Children.Add(TodoView.TodoDateMarker(chosen));
             System.Windows.Automation.AutomationProperties.SetName(cell, dateLabel);
             cell.Content = new StackPanel { Children = { dayHeader, subtitle } };
@@ -295,6 +332,73 @@ internal sealed class CalendarAgenda : Grid
             cells.Children.Add(cell);
         }
         month.Children.Add(cells);
+    }
+
+    private void RenderWeek(DockPanel agenda, DateTime start, AgendaEvent[] events)
+    {
+        var nav = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        void Move(int offset) { _weekOffset = offset; Render(); }
+        nav.Children.Add(Button("‹", "上一周", () => Move(_weekOffset - 1), flat: true));
+        nav.Children.Add(Button($"{start:M月d日} — {start.AddDays(6):M月d日}", "回到本周", () => Move(0), flat: true));
+        nav.Children.Add(Button("›", "下一周", () => Move(_weekOffset + 1), flat: true));
+        DockPanel.SetDock(nav, Dock.Top);
+        agenda.Children.Add(nav);
+        var week = new UniformCalendarGrid(7) { Rows = 1, MinWidth = 525 };
+        for (int i = 0; i < 7; i++)
+        {
+            var day = start.AddDays(i);
+            var column = new StackPanel { Margin = new Thickness(3) };
+            var header = Button(day.ToString("ddd d", CultureInfo.GetCultureInfo("zh-CN")), day.ToShortDateString(),
+                () => { ShowTodoDay(day); DaySelected?.Invoke(day); }, flat: true);
+            if (day == DateTime.Today) header.SetResourceReference(Control.ForegroundProperty, IslandTheme.CalendarAccent);
+            column.Children.Add(header);
+            if (CalendarStore.HolidayOn(day, events) is { } holiday)
+            {
+                var badge = HolidayBadge(holiday, false);
+                badge.Text += " " + holiday.Name;
+                badge.HorizontalAlignment = HorizontalAlignment.Center;
+                column.Children.Add(badge);
+            }
+            var entries = events.Where(item => item.Start < day.AddDays(1) && (item.Start >= day || item.End > day))
+                .OrderByDescending(item => item.AllDay).ToArray();
+            var extra = new StackPanel();
+            int allDay = 0;
+            foreach (var item in entries)
+            {
+                var label = ExpandedTabs.Label((item.AllDay ? "全天" : item.Start.ToString("HH:mm")) + "\n" + item.Title, 12);
+                label.TextWrapping = TextWrapping.Wrap;
+                var link = SafeLink(item.Link);
+                var card = Button("", item.Title, () =>
+                {
+                    if (link is not null) Open(link);
+                    else { ShowTodoDay(day); DaySelected?.Invoke(day); }
+                });
+                card.Content = label;
+                card.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                card.Padding = new Thickness(5);
+                card.Margin = new Thickness(0, 3, 0, 0);
+                card.SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
+                if (item.AllDay && ++allDay > 1 && CalendarStore.Options.FoldAllDay) extra.Children.Add(card);
+                else column.Children.Add(card);
+            }
+            if (extra.Children.Count > 0)
+            {
+                var more = new Expander { Header = $"+{extra.Children.Count}", Content = extra };
+                more.SetResourceReference(Control.ForegroundProperty, IslandTheme.Muted);
+                column.Children.Insert(column.Children.Count - entries.Count(item => !item.AllDay), more);
+            }
+            week.Children.Add(column);
+        }
+        agenda.Children.Add(new ScrollViewer { Content = week, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
+    }
+
+    internal static TextBlock HolidayBadge(CalendarStore.Holiday holiday, bool selected)
+    {
+        var badge = new TextBlock { Text = holiday.Off ? "休" : "班", FontSize = 10, FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Foreground = SettingsRows.Brush(selected ? "#16333B" : holiday.Off ? "#39BC89" : "#E59143") };
+        return badge;
     }
 
     private void BeginAdd(ContentControl slot, DateTime day)

@@ -26,6 +26,7 @@ internal sealed class JiraMultiFilter : StackPanel
         caption.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         Children.Add(caption);
         _picker.ToolTip = hint;
+        _picker.Tag = hint;
         _picker.ItemsSource = Array.Empty<JiraOption>();
         _picker.SetResourceReference(StyleProperty, "JiraFormChoice");
         AutomationProperties.SetName(_picker, label + "多选");

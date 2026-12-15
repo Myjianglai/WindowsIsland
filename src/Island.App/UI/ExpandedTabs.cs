@@ -33,6 +33,7 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly FileShelf _shelf = new();
     private readonly TodoView _todo = new();
     private readonly JiraCreateView _jira = new();
+    private readonly DailyToolsPage _tools = new();
     private readonly ContentControl _jiraTasksPage = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -78,17 +79,25 @@ internal sealed class ExpandedTabs : DockPanel
 
     public bool IsEditing => IsMouseCaptureWithin || IsEditingTodo || _todo.IsDatePickerOpen;
     public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing ||
-        _clipboard.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true;
+        _clipboard.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true || _tools.HoldsKeyboard;
     public void ReleaseTodoEditorFocus(bool outsideWindow = false)
     {
         _todo.ReleaseEditorFocus(outsideWindow);
-        if (outsideWindow) { _dashboard.Countdown.Cancel(); _calendar.CancelEdit(); _clipboard.ReleaseKeyboard(); _jira.ReleaseKeyboard(); _jiraTasks?.ReleaseKeyboard(); }
+        if (outsideWindow)
+        {
+            _dashboard.Countdown.Cancel();
+            _calendar.CancelEdit();
+            _clipboard.ReleaseKeyboard();
+            _jira.ReleaseKeyboard();
+            _jiraTasks?.ReleaseKeyboard();
+            _tools.ReleaseKeyboard();
+        }
     }
     private event Action<bool>? JiraTasksEditingChanged;
     public event Action<bool> TodoEditingChanged
     {
-        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _clipboard.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; }
-        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _clipboard.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; }
+        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _clipboard.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; _tools.EditingChanged += value; }
+        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _clipboard.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; _tools.EditingChanged -= value; }
     }
     public event Action? CompactLyricsToggled;
     public event Action TodoItemsChanged
@@ -167,6 +176,7 @@ internal sealed class ExpandedTabs : DockPanel
         AddPage(IslandPage.Calendar, _calendar);
         AddPage(IslandPage.Jira, _jira);
         AddPage(IslandPage.JiraTasks, _jiraTasksPage);
+        AddPage(IslandPage.Tools, _tools);
         JiraFieldPreferences.Changed += creation => { if (!creation) _jiraTasksFieldsChanged = true; };
         AddPage(IslandPage.Messages, Activity.Messages);
         ActivityPanel.SettingsChanged += () => ApplyPreferences(_preferences);
@@ -517,6 +527,7 @@ internal sealed class ExpandedTabs : DockPanel
         if (key != IslandPage.Home) _dashboard.Countdown.Cancel();
         if (key != IslandPage.Calendar) _calendar.CancelEdit();
         if (key != IslandPage.Jira) _jira.ReleaseKeyboard();
+        if (key != IslandPage.Tools) _tools.ReleaseKeyboard();
         if (key != IslandPage.JiraTasks) _jiraTasks?.ReleaseKeyboard();
         else if (_jiraTasks is null || _jiraTasksFieldsChanged)
         {
@@ -643,12 +654,15 @@ internal sealed class ExpandedTabs : DockPanel
                 var column = new StackPanel { Margin = new Thickness(0, 0, 22, 12) };
                 column.Children.Add(Label(quota.Label, 13, Muted));
                 var metric = new DockPanel { Margin = new Thickness(0, 4, 0, 5) };
-                var reset = Label(ResetText(quota.Reset), 11, Muted);
+                var reset = Label(QuotaDisplay.ResetCountdown(quota.Reset, DateTimeOffset.UtcNow), 11, Muted);
                 reset.VerticalAlignment = VerticalAlignment.Bottom;
-                reset.Margin = new Thickness(4, 0, 0, 3);
-                DockPanel.SetDock(reset, Dock.Right);
-                metric.Children.Add(reset);
                 _resets.Add((reset, quota.Reset));
+                if (account.Service != "Codex")
+                {
+                    reset.Margin = new Thickness(4, 0, 0, 3);
+                    DockPanel.SetDock(reset, Dock.Right);
+                    metric.Children.Add(reset);
+                }
                 var amount = Label(value is { } number ? $"{number:0.#}%" : "—", 29);
                 amount.FontWeight = FontWeights.SemiBold;
                 var unit = Label(value is null ? "未知" : _preferences.ShowRemaining ? "剩余" : "已用", 11, Muted);
@@ -658,6 +672,18 @@ internal sealed class ExpandedTabs : DockPanel
                 column.Children.Add(metric);
                 if (value is { } known)
                     AddQuotaChart(column, metric, known, account.Color, QuotaDisplay.Describe(value, _preferences.ShowRemaining));
+                if (account.Service == "Codex")
+                {
+                    var timing = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+                    if (quota.Reset is { } at)
+                    {
+                        var date = Label(QuotaDisplay.ResetDate(at, _preferences.Use24HourClock), 12);
+                        date.Margin = new Thickness(0, 0, 8, 0);
+                        timing.Children.Add(date);
+                    }
+                    timing.Children.Add(reset);
+                    column.Children.Add(timing);
+                }
                 columns.Children.Add(column);
             }
             foreach (var balance in account.Balances ?? [])
@@ -701,16 +727,6 @@ internal sealed class ExpandedTabs : DockPanel
         bar.SetResourceReference(ProgressBar.BackgroundProperty, IslandTheme.Edge);
         column.Children.Add(bar);
     }
-
-    private static string ResetText(DateTimeOffset? reset)
-    {
-        if (reset is null) return "重置未知";
-        var left = reset.Value - DateTimeOffset.UtcNow;
-        if (left <= TimeSpan.Zero) return "等待更新";
-        return left.TotalDays >= 1 ? $"{left.Days} 天 {left.Hours} 小时后"
-            : left.TotalHours >= 1 ? $"{left.Hours} 时 {left.Minutes} 分后" : $"{Math.Max(1, left.Minutes)} 分后";
-    }
-
 
     public void SetMedia(IslandEvent message)
     {
@@ -784,7 +800,10 @@ internal sealed class ExpandedTabs : DockPanel
             clockFormat = _preferences.Use24HourClock ? "M月d日 ddd  HH:mm:ss" : "M月d日 ddd  h:mm:ss tt";
         _headerClock.Text = currentTime.ToString(clockFormat, CultureInfo.GetCultureInfo("zh-CN"));
         if (_selectedPage == IslandPage.Quota)
-            foreach (var (label, reset) in _resets) label.Text = ResetText(reset);
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var (label, reset) in _resets) label.Text = QuotaDisplay.ResetCountdown(reset, now);
+        }
         if (!ReferenceEquals(_page.Child, _music))
         {
             return;

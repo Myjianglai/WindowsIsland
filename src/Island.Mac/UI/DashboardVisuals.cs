@@ -64,7 +64,7 @@ internal sealed partial class IslandWindow
     }
     private static string ModuleIcon(string name)=>name switch
     {
-        "首页"=>"home","系统"=>"dashboard","音乐"=>"customer-service","剪贴板"=>"copy","AI 额度"=>"bar-chart",
+        "工具"=>"edit","首页"=>"home","系统"=>"dashboard","音乐"=>"customer-service","剪贴板"=>"copy","AI 额度"=>"bar-chart",
         "AI 会话"=>"robot","设备"=>"usb","文件"=>"folder","待办"=>"unordered-list","日历"=>"calendar",
         "Jira" or "Jira 任务"=>"profile","消息"=>"bell",_=>"global"
     };

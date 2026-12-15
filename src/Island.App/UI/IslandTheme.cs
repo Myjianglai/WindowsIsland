@@ -55,6 +55,9 @@ internal static class IslandTheme
         resources["JiraInProgressText"] = Brush(skin == IslandSkin.Dark ? "#F7D580" : "#754C0E");
         resources["JiraInProgressFill"] = Brush(skin == IslandSkin.Dark ? "#42371F" : "#FAECCB");
         resources["JiraRequiredText"] = Brush(skin == IslandSkin.Dark ? "#FF8191" : "#A83249");
+        resources["JsonTreeString"] = Brush(skin == IslandSkin.Dark ? "#9ADBC2" : "#25674F");
+        resources["JsonTreeNumber"] = Brush(skin == IslandSkin.Dark ? "#A9C5FF" : "#284FA2");
+        resources["JsonTreeBoolean"] = Brush(skin == IslandSkin.Dark ? "#F7D580" : "#754C0E");
         if (preferences.Material != IslandMaterial.Solid)
         {
             var (light, middle, shadow, rim) = preferences.Material switch

@@ -18,8 +18,40 @@ Check(JiraTaskFilter.Quote("a\"b\\c")=="\"a\\\"b\\\\c\"","JQL 转义引号与反
 var row=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"TEST-1","fields":{"summary":"示例","status":{"name":"开发中","statusCategory":{"key":"indeterminate"}},"project":{"key":"TEST"},"issuetype":{"name":"开发"},"customfield_10110":2.5,"customfield_10300":1.5}}""")!);
 Check(row.Key=="TEST-1"&&row.Summary=="示例"&&row.PlannedDevelopment=="2.5"&&row.PlannedDesign=="1.5","共享 Jira 数据字段映射");
 Check(new JiraMonthlyHoursRow("T-1","示例","开发","开发中",JiraStatusTone.InProgress,2.5m,1.5m).Total==4m,"月工时合计保留小数");
+var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")!;
+var codexDate = DateTimeOffset.Now;
+var codexThread = Guid.CreateVersion7(codexDate);
+var codexLogFolder = Path.Combine(codexHome, "sessions", codexDate.ToString("yyyy"), codexDate.ToString("MM"), codexDate.ToString("dd"));
+Directory.CreateDirectory(codexLogFolder);
+var codexLogPath = Path.Combine(codexLogFolder, $"rollout-test-{codexThread}.jsonl");
+var codexLog = new CodexTurnLog();
+void WriteCodexEvent(string type, string turn, string? lastMessage = null, string? error = null)
+{
+    var entry = new { timestamp = codexDate, type = "event_msg",
+        payload = new { type, turn_id = turn, root_turn_id = turn, last_agent_message = lastMessage, error } };
+    File.AppendAllText(codexLogPath, System.Text.Json.JsonSerializer.Serialize(entry) + "\n");
+}
+WriteCodexEvent("task_started", "first");
+Check(CodexTurnLog.FindTranscript(codexHome, codexThread.ToString(), null, codexDate) == codexLogPath &&
+    codexLog.Read(codexLogPath) is null, "Windows Codex 查找会话日志并保留运行中的轮次");
+WriteCodexEvent("task_complete", "first", "请确认选择。\n↩");
+Check(codexLog.Read(codexLogPath) is { State: "已完成", ReplyMarker: "↩" }, "Windows Codex 从日志补读结束状态和回复标记");
+WriteCodexEvent("task_started", "second");
+WriteCodexEvent("task_complete", "first");
+Check(codexLog.Read(codexLogPath) is null, "旧轮次迟到的结束记录不会结束新轮次");
+WriteCodexEvent("task_complete", "second", error: "test");
+Check(codexLog.Read(codexLogPath) is { State: "出错" }, "Windows Codex 识别带错误的结束记录");
+WriteCodexEvent("task_started", "third");
+WriteCodexEvent("turn_aborted", "third");
+Check(codexLog.Read(codexLogPath) is { State: "已中断" }, "Windows Codex 识别中断的轮次");
 Check(CalendarStore.TryLocation("webcal://example.com/calendar.ics",out var url)&&url!.Scheme=="https","日历订阅统一为 HTTPS");
 Check(!CalendarStore.TryLocation("http://example.com/calendar.ics",out _),"拒绝明文日历订阅地址");
+var springBreak = new AgendaEvent("break", "春节（休）", new DateTime(2030, 1, 29), new DateTime(2030, 2, 5), true, true, false);
+Check(CalendarStore.HolidayOn(new DateTime(2030, 2, 4), [springBreak]) is { Off: true, Days: 7, Name: "春节" }, "跨月放假逐日显示");
+Check(CalendarStore.HolidayOn(springBreak.End, [springBreak]) is null, "放假结束日期为开区间");
+Check(CalendarStore.HolidayOn(springBreak.Start, [springBreak with { Title = "春节（班）" }]) is { Off: false }, "识别订阅的调休上班日");
+Check(CalendarStore.HolidayOn(new DateTime(2027, 2, 13), []) is { Off: true, Days: 9 } &&
+    CalendarStore.HolidayOn(new DateTime(2027, 2, 14), []) is { Off: false }, "离线春节假期与补班日");
 var events=CalendarStore.Parse("""
 BEGIN:VCALENDAR
 VERSION:2.0

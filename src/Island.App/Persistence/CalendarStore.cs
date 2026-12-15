@@ -11,11 +11,19 @@ using Ical.Net.DataTypes;
 
 namespace Island.App.Persistence;
 
-internal sealed record CalendarSource(Guid Id, string Name, string Location);
+internal sealed record CalendarSource(Guid Id, string Name, string Location, bool Hidden = false);
 internal sealed record CalendarOptions(bool WeekView = false, int FirstDay = 0, bool WeekNumbers = false,
     bool International = true, bool FoldAllDay = false, bool HideDeclined = true, bool IgnoreFree = true,
     bool IncludeTodos = true, bool Reminders = true, int LeadMinutes = 5, CalendarSource[]? Sources = null,
-    bool JoinShortcut = false);
+    bool JoinShortcut = false, bool ChinaDays = true, bool MergeDuplicates = true, bool CalendarWeek = false,
+    int MeetingKey = 74, int MeetingModifiers = 5)
+{
+    public int DefaultView => CalendarWeek ? 2 : WeekView ? 1 : 0;
+    public int WeekStart => FirstDay switch
+    {
+        1 => 1, 2 => 0, _ => (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek
+    };
+}
 internal sealed record AgendaEvent(string Key, string Title, DateTime Start, DateTime End,
     bool AllDay, bool Free, bool Declined, string? Link = null);
 
@@ -28,6 +36,14 @@ internal static class CalendarStore
     }) { Timeout = TimeSpan.FromSeconds(12) };
     private static readonly Dictionary<Guid, string> Cache = new();
     private static readonly HashSet<string> Reminded = new();
+    private static readonly HashSet<Guid> Failed = new();
+    public static string SyncStatus(CalendarSource source)
+    {
+        var path = Path.Combine(LocalDataStore.DirectoryPath, CacheName(source));
+        var stamp = File.Exists(path) ? $"上次同步 {File.GetLastWriteTime(path):MM-dd HH:mm}" : "待同步";
+        return Failed.Contains(source.Id) ? "刷新失败 · " + stamp : stamp;
+    }
+
     private static Task? _refresh;
     public static DateTime? Updated { get; private set; }
     public static CalendarOptions Options { get; private set; } = Load();
@@ -60,6 +76,7 @@ internal static class CalendarStore
         if (Sources.Any(item => item.Location.Equals(location, StringComparison.OrdinalIgnoreCase))) return;
         var source = new CalendarSource(Guid.NewGuid(), name, location);
         var content = await ReadAsync(source);
+        if (Sources.Any(item => item.Location.Equals(location, StringComparison.OrdinalIgnoreCase))) return;
         Store(source, content);
         Save(Options with { Sources = [.. Sources, source] });
     }
@@ -92,6 +109,7 @@ internal static class CalendarStore
     {
         if (!content.Contains("BEGIN:VCALENDAR", StringComparison.OrdinalIgnoreCase)) throw new FormatException("不是有效的 ICS 日历");
         LocalDataStore.WriteProtected(CacheName(source), content);
+        Failed.Remove(source.Id);
         Cache[source.Id] = content;
     }
 
@@ -107,7 +125,7 @@ internal static class CalendarStore
                 var content = await ReadAsync(source);
                 if (Sources.Any(item => item.Id == source.Id)) Store(source, content);
             }
-            catch (Exception) { failures++; }
+            catch (Exception) { Failed.Add(source.Id); failures++; }
         }
         if (failures < Sources.Length || Sources.Length == 0) Updated = DateTime.Now;
         Changed?.Invoke();
@@ -121,6 +139,7 @@ internal static class CalendarStore
         {
             try
             {
+                if (source.Hidden) continue;
                 if (!Cache.TryGetValue(source.Id, out var text))
                 {
                     text = LocalDataStore.ReadProtected<string>(CacheName(source));
@@ -131,8 +150,10 @@ internal static class CalendarStore
             }
             catch (Exception) { }
         }
-        return events.Where(eventItem => !Options.HideDeclined || !eventItem.Declined)
-            .DistinctBy(item => (item.Key, item.Start)).OrderBy(item => item.Start).ToArray();
+        var visible = events.Where(eventItem => !Options.HideDeclined || !eventItem.Declined);
+        if (Options.MergeDuplicates) visible = visible
+            .DistinctBy(item => (item.Title, item.Start, item.End, item.AllDay, item.Link));
+        return visible.OrderBy(item => item.Start).ToArray();
     }
 
     internal static AgendaEvent[] Parse(string text, DateTime from, DateTime until)
@@ -141,7 +162,7 @@ internal static class CalendarStore
         if (calendar is null) return [];
         DateTime Local(CalDateTime date) => date.HasTime && date.TzId is not null
             ? DateTime.SpecifyKind(date.AsUtc, DateTimeKind.Utc).ToLocalTime() : date.Value;
-        return calendar.GetOccurrences(new CalDateTime(from.AddDays(-7)))
+        return calendar.GetOccurrences(new CalDateTime(from.AddDays(-31)))
             .TakeWhileBefore(new CalDateTime(until)).Take(3000)
             .Where(occurrence => occurrence.Source is CalendarEvent)
             .Select(occurrence =>
@@ -167,6 +188,61 @@ internal static class CalendarStore
             item.Start > now + (lead ?? TimeSpan.FromMinutes(Options.LeadMinutes))) return false;
         if (Reminded.Count >= 2000) Reminded.Clear();
         return Reminded.Add($"{item.Key}:{item.Start.Ticks}");
+    }
+
+    // Mainland holiday arrangements, State Council notices 6986383, 7047091 and 7085102.
+    private static readonly Dictionary<DateTime, Holiday> Mainland = BuildHolidays();
+    internal sealed record Holiday(string Name, bool Off, DateTime Start, int Days)
+    {
+        public string Description => Name + (Off ? " · 放假" : " · 调休上班");
+    }
+
+    private static Dictionary<DateTime, Holiday> BuildHolidays()
+    {
+        var result = new Dictionary<DateTime, Holiday>();
+        void Add(int start, int days, string name, params int[] shifts)
+        {
+            static DateTime Date(int value) => new(value / 10000, value / 100 % 100, value % 100);
+            var holiday = new Holiday(name, true, Date(start), days);
+            for (int i = 0; i < days; i++) result[holiday.Start.AddDays(i)] = holiday;
+            foreach (int shift in shifts) result[Date(shift)] = new Holiday(name, false, Date(shift), 1);
+        }
+        Add(20250101, 1, "元旦");
+        Add(20250128, 8, "春节", 20250126, 20250208);
+        Add(20250404, 3, "清明节");
+        Add(20250501, 5, "劳动节", 20250427);
+        Add(20250531, 3, "端午节");
+        Add(20251001, 8, "国庆中秋", 20250928, 20251011);
+        Add(20260101, 3, "元旦", 20260104);
+        Add(20260215, 9, "春节", 20260214, 20260228);
+        Add(20260404, 3, "清明节");
+        Add(20260501, 5, "劳动节", 20260509);
+        Add(20260619, 3, "端午节");
+        Add(20260925, 3, "中秋节");
+        Add(20261001, 7, "国庆节", 20260920, 20261010);
+        Add(20270101, 3, "元旦");
+        Add(20270205, 9, "春节", 20270131, 20270214);
+        Add(20270403, 3, "清明节");
+        Add(20270501, 5, "劳动节", 20270508);
+        Add(20270609, 1, "端午节");
+        Add(20270915, 1, "中秋节");
+        Add(20271001, 7, "国庆节", 20270926, 20271009);
+        return result;
+    }
+
+    internal static Holiday? HolidayOn(DateTime day, AgendaEvent[] events)
+    {
+        if (!Options.ChinaDays) return null;
+        day = day.Date;
+        foreach (var item in events)
+        {
+            if (!item.AllDay || item.Start.Date > day || (item.Start.Date != day && item.End <= day)) continue;
+            var title = item.Title.Trim().Replace('(', '（').Replace(')', '）');
+            bool off = title.EndsWith("（休）", StringComparison.Ordinal);
+            if (off || title.EndsWith("（班）", StringComparison.Ordinal))
+                return new Holiday(title[..^3], off, item.Start.Date, Math.Max(1, (item.End.Date - item.Start.Date).Days));
+        }
+        return Mainland.GetValueOrDefault(day);
     }
 
     public static string DayLabel(DateTime date, bool lunarOnly = false)

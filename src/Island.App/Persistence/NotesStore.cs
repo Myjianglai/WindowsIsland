@@ -5,9 +5,24 @@ using System.Linq;
 
 namespace Island.App.Persistence;
 
+internal sealed record TodoNote(Guid Id, string Title, string Text, DateTimeOffset Updated, bool Pinned = false);
+
 internal static class NotesStore
 {
     private const string FileName = "notes.bin";
+    private const string CollectionFile = "todo-notes.bin";
+
+    public static TodoNote[] LoadCollection()
+    {
+        if (LocalDataStore.ReadProtected<TodoNote[]>(CollectionFile) is { } saved) return saved;
+        string text = Load();
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        TodoNote[] migrated = [new(Guid.NewGuid(), "原有笔记", text, DateTimeOffset.Now)];
+        SaveCollection(migrated);
+        return migrated;
+    }
+
+    public static void SaveCollection(TodoNote[] notes) => LocalDataStore.WriteProtected(CollectionFile, notes);
 
     public static string Load()
     {

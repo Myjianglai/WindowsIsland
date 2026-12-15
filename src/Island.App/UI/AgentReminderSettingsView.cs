@@ -176,10 +176,8 @@ internal static class AgentReminderSettingsView
         var stay = SettingsRows.Group(appearance, "停留与点击");
         Choice(stay, "待审批提醒间隔", new[] { 0, 30, 60, 120, 300 }, Current.Appearance.RepeatSeconds,
             x => x == 0 ? "不重复" : $"{x} 秒", x => Look(o => o with { RepeatSeconds = x }));
-        Choice(stay, "等待回复", new[] { 0, 10, 15, 30 }, Current.Appearance.YourTurnSeconds, Seconds, x => Look(o => o with { YourTurnSeconds = x }));
-        Choice(stay, "完成", new[] { 3, 5, 8, 10, 15, 30 }, Current.Appearance.DoneSeconds, Seconds, x => Look(o => o with { DoneSeconds = x }));
-        Choice(stay, "出错", new[] { 0, 10, 30 }, Current.Appearance.ErrorSeconds, Seconds, x => Look(o => o with { ErrorSeconds = x }));
-        Switch(stay, "鼠标悬停时暂停收起", Current.Appearance.HoverHold, x => Look(o => o with { HoverHold = x }));
+        stay.Children.Add(SettingsRows.Row("无需岛上审批的提醒", CenterLabel("10 秒后自动关闭"), grouped: true));
+        Switch(stay, "待确认卡片悬停时暂停收起", Current.Appearance.HoverHold, x => Look(o => o with { HoverHold = x }));
         Switch(stay, "点击通知时打开原会话", Current.Appearance.OpenSession, x => Look(o => o with { OpenSession = x }));
         Choice(stay, "多个会话", Enum.GetValues<AgentNoticeStack>(), Current.Appearance.Stack,
             x => x switch { AgentNoticeStack.Preview => "预览概览", AgentNoticeStack.Count => "仅显示数量", _ => "双翼概览" },
@@ -315,7 +313,6 @@ internal static class AgentReminderSettingsView
         return frame;
     }
 
-    private static string Seconds(int value) => value == 0 ? "留到查看" : $"{value} 秒";
     private static Button Button(string title, Action click)
     {
         var button = new Button { Content = title, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 5, 3) };

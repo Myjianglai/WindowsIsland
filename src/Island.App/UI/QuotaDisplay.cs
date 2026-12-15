@@ -60,7 +60,10 @@ internal static class QuotaDisplay
             circle.Children.Add(track);
             var metric = rings[ring];
             var progress = Value(metric?.Used, settings.ShowRemaining);
-            summary.Add($"{metric?.Label ?? "所选额度"} · {Describe(progress, settings.ShowRemaining)}");
+            string detail = $"{metric?.Label ?? "所选额度"} · {Describe(progress, settings.ShowRemaining)}";
+            if (account.Service == "Codex" && metric is not null)
+                detail += $" · {ResetDate(metric.Reset, settings.Use24HourClock)}";
+            summary.Add(detail);
             if (progress is > 0)
             {
                 var stroke = new Path
@@ -99,6 +102,20 @@ internal static class QuotaDisplay
 
     public static string Describe(double? value, bool remaining) =>
         value is { } number ? $"{(remaining ? "剩余" : "已用")} {number:0.#}%" : "额度未知";
+
+    public static string ResetDate(DateTimeOffset? reset, bool use24HourClock) => reset is { } at
+        ? "重置 " + at.ToLocalTime().ToString(use24HourClock ? "M月d日 HH:mm" : "M月d日 tt h:mm",
+            CultureInfo.GetCultureInfo("zh-CN"))
+        : "重置时间未知";
+
+    public static string ResetCountdown(DateTimeOffset? reset, DateTimeOffset now)
+    {
+        if (reset is null) return "重置时间未知";
+        var left = reset.Value - now;
+        if (left <= TimeSpan.Zero) return "等待更新";
+        return left.TotalDays >= 1 ? $"{left.Days} 天 {left.Hours} 小时后"
+            : left.TotalHours >= 1 ? $"{left.Hours} 时 {left.Minutes} 分后" : $"{Math.Max(1, left.Minutes)} 分后";
+    }
 
     public static Canvas MetricRing(double value, string color, string description)
     {

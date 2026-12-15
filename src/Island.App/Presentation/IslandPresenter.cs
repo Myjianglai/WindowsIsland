@@ -216,7 +216,9 @@ internal sealed class IslandPresenter
         long now = Stopwatch.GetTimestamp();
         if (_activeAgentNotice is { } active)
         {
-            if (!AgentReminders.Options.Appearance.HoverHold || !_view.IsAgentNoticeHovered)
+            bool hold = active.AgentNotice?.Kind == AgentNoticeKind.Approval &&
+                AgentReminders.Options.Appearance.HoverHold && _view.IsAgentNoticeHovered;
+            if (!hold)
                 _agentNoticeElapsed += Stopwatch.GetElapsedTime(_agentNoticeTick, now);
             _agentNoticeTick = now;
             if (active.AgentNotice?.UntilSeen == true || _agentNoticeElapsed < active.Timeout) return;

@@ -53,11 +53,22 @@ internal sealed partial class IslandWindow
         if (!_memoryDetails.Text!.Contains("已用估算") || !_memoryHealth.Text!.Contains(_memorySnapshot.SampledAt.ToString("HH:mm:ss"))) throw new Exception("Memory sample did not update the view");
         _memorySnapshot = oldMemory;
         Console.WriteLine("PASS memory labels and live sample timestamp update");
-        foreach(var (page,file) in new[]{("首页","home"),("待办","todo"),("日历","calendar"),("消息","messages"),("Jira 任务","jira"),("AI 额度","quota"),("系统","system"),("设备","devices"),("剪贴板","clipboard"),("文件","files"),("音乐","music"),("AI 会话","agents"),("Jira","jira-create")})
+        double? expandedWidth = null;
+        foreach(var (page,file) in new[]{("首页","home"),("工具","tools"),("待办","todo"),("日历","calendar"),("消息","messages"),("Jira 任务","jira"),("AI 额度","quota"),("系统","system"),("设备","devices"),("剪贴板","clipboard"),("文件","files"),("音乐","music"),("AI 会话","agents"),("Jira","jira-create")})
         {
+            var savedAccount = _jiraCredentials;
+            if (page == "Jira") _jiraCredentials = new("preview", "preview");
             SelectPage(page);
             await Task.Delay(120);
             UpdateLayout();
+            if (page == "Jira")
+            {
+                if (!_body.GetVisualDescendants().OfType<TextBox>().Any(box => box.Watermark as string == "填写任务主题"))
+                    throw new Exception("Jira create must show a subject before fetching metadata");
+                _jiraCredentials = savedAccount;
+            }
+            expandedWidth ??= Width;
+            if (Math.Abs(Width - expandedWidth.Value) > .01) throw new Exception($"Expanded width changed on {page}");
             if(_navigation.Bounds.Width>Width-150)throw new Exception("Navigation overflows the window");
             foreach(var button in _navButtons.Values)
                 if(button.Bounds.Width<20 || button.Bounds.Height<20)throw new Exception("Navigation button has no usable bounds");
@@ -83,6 +94,33 @@ internal sealed partial class IslandWindow
         EditTodo(_todo.Items[0]);UpdateLayout();
         if(_body.GetVisualDescendants().OfType<TextBox>().Count()<3)throw new Exception("Todo editor is incomplete");
         ShowNote();ShowTodo();ShowHome();ShowHome();
+        SelectPage("日历");
+        _calendarView = 2;
+        ShowCalendar();
+        UpdateLayout();
+        if (!_body.GetVisualDescendants().OfType<Button>().Any(button => Equals(button.Content, "下周 ›")))
+            throw new Exception("Calendar week navigation missing");
+        SelectPage("待办");
+        TaskDetails(_todo.Items[0].Id);
+        UpdateLayout();
+        if (!_body.GetVisualDescendants().OfType<TextBox>().Any(box => box.Watermark == "备注"))
+            throw new Exception("Task detail editor missing");
+        SelectPage("工具");
+        UpdateLayout();
+        var user = _body.GetVisualDescendants().OfType<TextBox>().Single(box => box.Watermark == "用户名");
+        user.Text = "test";
+        await Task.Delay(50);
+        if (!_body.GetVisualDescendants().OfType<TextBox>().Any(box => box.Text == "Basic dGVzdDo="))
+            throw new Exception("Basic result missing");
+        _body.GetVisualDescendants().OfType<Button>().First(button => Equals(button.Content, "JSON 格式化"))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        UpdateLayout();
+        var input = _body.GetVisualDescendants().OfType<TextBox>().First(box => box.Watermark == "输入 JSON");
+        input.Text = """{"items":[1,2]}""";
+        await Task.Delay(50);
+        UpdateLayout();
+        if (!_body.GetVisualDescendants().OfType<Expander>().Any()) throw new Exception("JSON tree missing");
+        Console.WriteLine("PASS calendar week, subtask panel, Basic encoding and JSON tree");
         Console.WriteLine("PASS repeated navigation, note, and todo editor");
         _prefs=_prefs with{Skin="奶油",Light=false};ApplyTheme();SelectPage("消息");await Task.Delay(120);
         using(var bitmap=new RenderTargetBitmap(new PixelSize((int)Width,(int)Height),new Vector(96,96)))

@@ -82,6 +82,13 @@
     </Style.Triggers>
   </Style>
   <Style TargetType="ScrollBar" BasedOn="{StaticResource IslandVerticalScrollBar}" />
+  <Style x:Key="AgentNoticeBodyScroll" TargetType="ScrollViewer">
+    <Style.Resources>
+      <Style TargetType="ScrollBar" BasedOn="{StaticResource IslandVerticalScrollBar}">
+        <Setter Property="Background" Value="{DynamicResource IslandMuted}" />
+      </Style>
+    </Style.Resources>
+  </Style>
   <Style x:Key="IslandBidirectionalScrollBar" TargetType="ScrollBar" BasedOn="{StaticResource IslandVerticalScrollBar}">
     <Style.Triggers>
       <Trigger Property="Orientation" Value="Horizontal">
@@ -115,6 +122,37 @@
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="Face" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="CountdownInput" TargetType="TextBox">
+    <Setter Property="MinHeight" Value="25" />
+    <Setter Property="Margin" Value="0,0,0,4" />
+    <Setter Property="Padding" Value="7,2" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource IslandInk}" />
+    <Setter Property="Background" Value="{DynamicResource IslandMessagePanel}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
+                  BorderBrush="{DynamicResource IslandEdge}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+            <Grid>
+              <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Foreground="{DynamicResource IslandMuted}"
+                         VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
+              <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Text" Value="">
+              <Setter TargetName="Hint" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource IslandAccent}" />
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

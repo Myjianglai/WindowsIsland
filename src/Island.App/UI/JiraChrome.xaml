@@ -78,6 +78,9 @@
                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                               ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                               ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}" />
+            <TextBlock x:Name="ChoiceHint" Text="{TemplateBinding Tag}" Margin="{TemplateBinding Padding}"
+                       Foreground="{DynamicResource IslandMuted}" IsHitTestVisible="False"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed" />
             <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="8,1,27,1"
                      Padding="0" Background="Transparent" BorderThickness="0" Style="{x:Null}"
                      Foreground="{TemplateBinding Foreground}" CaretBrush="{TemplateBinding Foreground}"
@@ -96,6 +99,21 @@
             </Popup>
           </Grid>
           <ControlTemplate.Triggers>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEditable" Value="False" />
+                <Condition Property="SelectedIndex" Value="-1" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="ChoiceHint" Property="Visibility" Value="Visible" />
+            </MultiTrigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEditable" Value="True" />
+                <Condition Property="Text" Value="" />
+                <Condition Property="IsKeyboardFocusWithin" Value="False" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="ChoiceHint" Property="Visibility" Value="Visible" />
+            </MultiTrigger>
             <Trigger Property="IsEditable" Value="True">
               <Setter TargetName="SelectionLabel" Property="Visibility" Value="Collapsed" />
               <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
@@ -225,6 +243,19 @@
     </Setter>
   </Style>
   <Style x:Key="JiraFormPrimaryAction" TargetType="Button" BasedOn="{StaticResource JiraFormAction}">
+    <Setter Property="Background" Value="{DynamicResource JiraPrimaryBlue}" />
+    <Setter Property="Foreground" Value="White" />
+  </Style>
+  <Style x:Key="JiraTaskAction" TargetType="Button" BasedOn="{StaticResource JiraFormAction}">
+    <Setter Property="Background" Value="{DynamicResource IslandTile}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" />
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Foreground" Value="{DynamicResource IslandMuted}" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="JiraTaskPrimaryAction" TargetType="Button" BasedOn="{StaticResource JiraTaskAction}">
     <Setter Property="Background" Value="{DynamicResource JiraPrimaryBlue}" />
     <Setter Property="Foreground" Value="White" />
   </Style>

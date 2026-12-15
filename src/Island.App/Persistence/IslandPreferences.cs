@@ -10,7 +10,7 @@ using Island.Core.Events;
 namespace Island.App.Persistence;
 
 internal enum DockEdge { Top, Left, Right, Bottom }
-internal enum IslandPage { Overview, Music, Clipboard, Quota, Devices, Shelf, Todo, Xiaohongshu, Messages, Agent, Home, Calendar, Jira, JiraTasks }
+internal enum IslandPage { Overview, Music, Clipboard, Quota, Devices, Shelf, Todo, Xiaohongshu, Messages, Agent, Home, Calendar, Jira, JiraTasks, Tools }
 internal enum IslandSkin { Dark, Cream, Light, System }
 internal enum IslandMotion { Spring, Smooth, Fast, Bouncy, None }
 internal enum IslandMaterial { Solid, Frosted, ClearGlass, TintedGlass, Iridescent, SmokyGlass, Slate }

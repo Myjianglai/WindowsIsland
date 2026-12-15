@@ -120,8 +120,11 @@ try {
         } catch {}
     }
     $rawAnswer = ([string]$payload.last_assistant_message).TrimEnd()
-    $answer = ($rawAnswer -replace '\s+', ' ').Trim()
-    if ($answer.Length -gt 240) { $answer = $answer.Substring(0, 240) }
+    $answer = $rawAnswer.TrimStart()
+    if ($answer.Length -gt 16384) {
+        $limit = if ([char]::IsHighSurrogate($answer[16383])) { 16383 } else { 16384 }
+        $answer = $answer.Substring(0, $limit) + "`n…"
+    }
     $id = [Guid]::NewGuid().ToString('N')
     if ($request -and !(Test-IslandApproval)) { $request = ''; $detail = '' }
     if ($request) {

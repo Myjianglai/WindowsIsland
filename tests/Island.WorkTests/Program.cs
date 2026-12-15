@@ -61,6 +61,31 @@ Check(!store.Items.Any(item => item.IsTiming) && store.Items[1].Sessions.Last().
 var previewStore = new TodoStore("merged-preview");
 var yesterday = DateOnly.FromDateTime(now.LocalDateTime).AddDays(-1);
 var overdue = task with { PlannedDay = yesterday };
+var baselineDay = yesterday.AddDays(1);
+var carried = overdue.CarryTo(baselineDay).CarryTo(baselineDay.AddDays(2));
+Check(carried.PlannedDay == baselineDay.AddDays(2) && carried.CarriedFrom == yesterday,
+    "多次顺延保留最初计划日期");
+var planned = overdue with { PlannedDay = baselineDay.AddDays(3) };
+Check(planned.NextPlannedDay(baselineDay) == baselineDay.AddDays(3) &&
+      (planned with { CompletedAt = now }).NextPlannedDay(baselineDay) is null,
+    "计划列表保留未来未完成任务");
+var recurring = task with { Reminder = new DateTimeOffset(baselineDay.ToDateTime(TimeOnly.MinValue)),
+    Weekly = 1 << (int)baselineDay.DayOfWeek };
+Check(recurring.NextPlannedDay(baselineDay) == baselineDay.AddDays(7), "每周重复计算下一次计划日");
+var withDeadline = planned with { Deadline = baselineDay };
+Check(!withDeadline.DeadlinePassed(baselineDay) && withDeadline.DeadlinePassed(baselineDay.AddDays(1)) &&
+      withDeadline.ScheduledDay(baselineDay) == planned.ScheduledDay(baselineDay) && !withDeadline.IsDue(now),
+    "截止日独立于计划日期和提醒，当天不算超期");
+Check(!(overdue with { Archived = true, CompletedAt = now }).AppearsOn(yesterday, baselineDay, false),
+    "归档任务从活跃待办移出");
+NotesStore.Save("原笔记内容");
+var migratedNotes = NotesStore.LoadCollection();
+Check(migratedNotes.Length == 1 && migratedNotes[0].Text == "原笔记内容" &&
+      NotesStore.LoadCollection()[0].Id == migratedNotes[0].Id, "旧笔记迁移后保留内容且不重复导入");
+NotesStore.SaveCollection([migratedNotes[0] with { Pinned = true }, new(Guid.NewGuid(), "第二条", "内容", now)]);
+Check(NotesStore.LoadCollection() is [{ Pinned: true }, { Title: "第二条" }], "多条笔记与置顶状态可读回");
+NotesStore.SaveCollection([]);
+Check(NotesStore.LoadCollection().Length == 0, "删除全部笔记后不会重新导入旧笔记");
 previewStore.Save([overdue]);
 Check(previewStore.GetPreview(now, false) is null && previewStore.GetPreview(now, true)?.Text.Contains("1") == true,
     "今日预览遵守未完成顺延开关");
@@ -70,10 +95,17 @@ Check(previewStore.GetPreview(now, false)?.Text.StartsWith("计时") == true,
 var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xlsx");
 try
 {
-    TodoSpreadsheet.Export(file, [measured with { Priority = "高优先级", Color = "红色" }, legacy]);
+    TodoSubtask[] steps = [new(Guid.NewGuid(), "检查结果", true), new(Guid.NewGuid(), "记录结果")];
+    TodoSpreadsheet.Export(file, [measured with { Priority = "高优先级", Color = "红色", CarriedFrom = yesterday,
+        Project = "交付", Archived = true, CompletedAt = now, Deadline = baselineDay, Note = "第一行\n第二行", Subtasks = steps }, legacy]);
     var imported = TodoSpreadsheet.Import(file);
     Check(imported[0].Sessions.Length == 2 && imported[0].Elapsed(start) == TimeSpan.FromMinutes(25), "Excel 往返保留分段累计工时");
     Check(imported[0].Priority == "高优先级" && imported[0].Color == "红色", "Excel 保留优先级与颜色");
+    Check(imported[0].CarriedFrom == yesterday && imported[1].CarriedFrom is null, "Excel 保留顺延前日期并兼容空值");
+    Check(imported[0].Project == "交付" && imported[0].Archived && imported[1].Project is null, "Excel 保留项目与归档状态");
+    Check(imported[0].Deadline == baselineDay && imported[0].Note == "第一行\n第二行" &&
+          imported[0].Subtasks?.SequenceEqual(steps) == true && imported[1].Subtasks is null,
+        "Excel 保留截止日、备注与子任务状态，并兼容原有记录");
     Check(imported[1].Elapsed(start) == TimeSpan.FromMinutes(35), "Excel 旧单段数据兼容");
     TodoSpreadsheet.Export(file, [task.Begin(now.AddMinutes(-1))]);
     Check(!TodoSpreadsheet.Import(file)[0].IsTiming, "Excel 导入不会启动计时");
@@ -95,6 +127,7 @@ namespace Island.App.Persistence
     internal static class LocalDataStore
     {
         private static readonly Dictionary<string, byte[]> Files = [];
+        public static string DirectoryPath { get; } = Path.Combine(Path.GetTempPath(), $"island-test-{Guid.NewGuid()}");
         public static bool FailWrites;
         public static T? ReadProtected<T>(string file) => Files.TryGetValue(file, out var bytes) ? JsonSerializer.Deserialize<T>(bytes) : default;
         public static void WriteProtected<T>(string file, T value)

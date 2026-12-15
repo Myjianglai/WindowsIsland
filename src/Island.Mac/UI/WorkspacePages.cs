@@ -14,23 +14,47 @@ internal sealed partial class IslandWindow
     private DateTime _calendarMonth = new(DateTime.Today.Year, DateTime.Today.Month, 1);
 
     internal sealed record Countdown(string Title, DateTime Date);
+    private static HomeCountdownEntry[] Countdowns()
+    {
+        if (Load<HomeCountdownEntry[]>("home-countdowns.bin") is { } entries) return entries;
+        return Load<Countdown>("home-countdown.json") is { } old
+            ? [new HomeCountdownEntry(old.Title, old.Date.ToString("yyyy-MM-dd"), false)] : [];
+    }
+
+    private static Countdown? NextCountdown() => Countdowns()
+        .Select(item => CountdownDates.Target(item, DateTime.Today) is { } date ? new Countdown(item.Name, date) : null)
+        .OfType<Countdown>().OrderBy(item => item.Date < DateTime.Today).ThenBy(item => Math.Abs((item.Date - DateTime.Today).Days)).FirstOrDefault();
+
     private void ShowCountdown()
     {
-        var saved = Load<Countdown>("home-countdown.json");
-        if (saved is not null) _body.Children.Add(Card(Row(Text(saved.Title, 14), Text($"{(saved.Date.Date - DateTime.Today).Days} 天", 20))));
-        _body.Children.Add(Flat(saved is null ? "＋ 添加倒计时" : "编辑倒计时", () =>
+        _body.Children.Clear();
+        var entries = Countdowns().ToList();
+        void Save()
         {
-            _body.Children.Clear(); PageHeading("倒计时");
-            var title = new TextBox { Watermark = "名称", Text = saved?.Title };
-            var date = new CalendarDatePicker { SelectedDate = saved?.Date ?? DateTime.Today.AddDays(1) };
-            _body.Children.Add(title); _body.Children.Add(date);
+            LocalDataStore.WriteProtected("home-countdowns.bin", entries.ToArray());
+            SelectPage("首页");
+        }
+        void Edit(HomeCountdownEntry? current)
+        {
+            _body.Children.Clear();
+            var title = new TextBox { Watermark = "倒计时名称", Text = current?.Name };
+            var date = new TextBox { Watermark = "YYYY-MM-DD 或 MM-DD（每年重复）", Text = current?.Date };
+            var lunar = new CheckBox { Content = "农历", IsChecked = current?.Lunar ?? false };
+            _body.Children.Add(title);
+            _body.Children.Add(date);
+            _body.Children.Add(lunar);
             _body.Children.Add(Row(Primary("保存", () =>
             {
-                if (string.IsNullOrWhiteSpace(title.Text) || date.SelectedDate is null) return;
-                LocalDataStore.WriteProtected("home-countdown.json", new Countdown(title.Text.Trim(), date.SelectedDate.Value));
-                SelectPage("首页");
-            }), Flat("返回", () => SelectPage("首页"))));
-        }));
+                var entry = new HomeCountdownEntry(title.Text?.Trim() ?? "", CountdownDates.Normalize(date.Text ?? "", lunar.IsChecked == true), lunar.IsChecked == true);
+                if (entry.Name.Length == 0 || CountdownDates.Target(entry, DateTime.Today) == null) { _status.Text = "请填写名称和有效日期"; return; }
+                if (current == null) entries.Add(entry); else entries[entries.IndexOf(current)] = entry;
+                Save();
+            }), Flat("取消", ShowCountdown)));
+        }
+        _body.Children.Add(Row(Flat("‹ 首页", () => SelectPage("首页")), Primary("＋ 添加倒计时", () => Edit(null))));
+        foreach (var item in entries)
+            _body.Children.Add(Card(SettingRow($"{item.Name} · {(item.Lunar ? "农历" : "")}{item.Date}",
+                Row(Flat("编辑", () => Edit(item)), Flat("删除", () => { entries.Remove(item); Save(); })))));
     }
 
     private TodoItem[] TodosOn(DateTime day)
@@ -48,27 +72,34 @@ internal sealed partial class IslandWindow
             _body.Children.Add(Empty("待办已关闭", "可在设置 → 功能 → 待办中重新启用。"));
             _body.Children.Add(Flat("打开待办设置",()=>OpenSettings("待办"))); return;
         }
-        var items = TodosOn(_date);
+        var items = FilterTasks(TodosOn(_date));
         var now = new DateTimeOffset(_date);
         var done = items.Count(item => item.IsDone(now));
         var header = new DockPanel();
-        var completion = Row(Muted($"{done}/{items.Length}"), ActionButton("Excel ↗", () => Excel(false)), ActionButton("导入", () => Excel(true)));
+        var progress = new ProgressBar { Value = done, Maximum = Math.Max(1, items.Length), Height = 4, Width = 86,
+            Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        var completion = Row(progress, Muted($"{done}/{items.Length}"), ActionButton("导出 Excel", () => Excel(false)), ActionButton("导入", () => Excel(true)));
         DockPanel.SetDock(completion, Dock.Right); header.Children.Add(completion);
-        header.Children.Add(Row(Flat("待办", ShowTodo), Flat("笔记", ShowNote), Flat("日历", () => SelectPage("日历"))));
+        header.Children.Add(Row(Flat("今天", () => { _date = DateTime.Today; ShowTodo(); }), Flat("笔记", ShowNote), Flat("已安排", () => TaskCollection(false)), Flat("归档", () => TaskCollection(true)), Flat("日历", () => SelectPage("日历"))));
         _body.Children.Add(header);
-        _body.Children.Add(new ProgressBar { Value = done, Maximum = Math.Max(1, items.Length), Height = 4, Margin = new Thickness(0, 4, 0, 9) });
+        TaskFilters();
         var quick = new TextBox { Watermark = $"＋ 添加 {_date:yyyy-MM-dd} 的待办", MaxLength = 200 };
         var day = new CalendarDatePicker { SelectedDate = _date, Width = 140 };
+        var quickHoliday = CalendarStore.HolidayOn(_date, CalendarStore.Events(_date, _date.AddDays(1)));
+        if (quickHoliday != null) _body.Children.Add(Muted(quickHoliday.Description));
         day.SelectedDateChanged += (_, _) => { if (day.SelectedDate is { } date && date.Date != _date) { _date = date.Date; ShowTodo(); } };
         void Add()
         {
             if (quick.Text?.Trim() is not { Length: > 0 } title) return;
-            SaveTodos(_todo.Items.Append(new TodoItem(Guid.NewGuid(), title, null, 0, PlannedDay: DateOnly.FromDateTime(_date))).ToArray());
+            SaveTodos(_todo.Items.Append(new TodoItem(Guid.NewGuid(), title, null, 0, PlannedDay: DateOnly.FromDateTime(_date), Project: _taskProject is "全部" or "临时" ? null : _taskProject)).ToArray());
         }
         quick.KeyDown += (_, e) => { if (e.Key == Key.Enter) Add(); };
-        var add = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,140,8,60") };
+        var add = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,140,8,Auto,8,Auto") };
         add.Children.Add(quick); Grid.SetColumn(day,2); add.Children.Add(day);
-        var addButton = Primary("添加", Add); Grid.SetColumn(addButton,4); add.Children.Add(addButton); _body.Children.Add(add);
+        var addButton = Primary("添加", Add); Grid.SetColumn(addButton,4); add.Children.Add(addButton);
+        var today = Flat("今天", () => { _date = DateTime.Today; ShowTodo(); });
+        Grid.SetColumn(today, 6); add.Children.Add(today);
+        _body.Children.Add(add);
         _body.Children.Add(_workSummary); RefreshWorkTime(DateTimeOffset.Now);
         if (items.Length == 0) _body.Children.Add(Empty("这一天还没有待办", "添加任务后可开始计时，也可从 Jira 加入待办。"));
         foreach (var item in items) _body.Children.Add(TodoRow(item, _date));
@@ -89,8 +120,9 @@ internal sealed partial class IslandWindow
         var timer = Flat(item.IsTiming ? "暂停" : item.Sessions.Length > 0 ? "继续" : "开始", () =>
         {
             if (!_todo.ToggleTimer(item.Id, DateTimeOffset.Now)) { _status.Text = "无法保存工时"; return; }
-            ShowTodo();
+            if (_page == "日历") ShowCalendar(); else ShowTodo();
         });
+        actions.Children.Add(Flat("⚑", () => EditTodo(item)));
         timer.IsEnabled = !done; actions.Children.Add(timer);
         var menu = new ContextMenu();
         void Action(string title, Action action) { var entry = new MenuItem { Header = title }; entry.Click += (_,_) => action(); menu.Items.Add(entry); }
@@ -98,7 +130,14 @@ internal sealed partial class IslandWindow
         Action("上移", () => MoveTodo(item,-1)); Action("下移", () => MoveTodo(item,1));
         if (Uri.TryCreate(item.Url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
             Action("打开链接", () => _ = MacServices.Open(uri.AbsoluteUri));
-        Action("删除待办及工时", () => SaveTodos(_todo.Items.Where(row => row.Id != item.Id).ToArray()));
+        actions.Children.Add(Flat("☷", () => TaskDetails(item.Id)));
+        var remove = new ContextMenu();
+        var confirm = new MenuItem { Header = "确认删除待办及工时" };
+        confirm.Click += (_, _) => SaveTodos(_todo.Items.Where(row => row.Id != item.Id).ToArray());
+        remove.Items.Add(confirm);
+        var trash = Flat("删除", () => remove.Open());
+        trash.ContextMenu = remove;
+        actions.Children.Add(trash);
         var more = Flat("···", () => menu.Open()); more.ContextMenu = menu; actions.Children.Add(more);
         DockPanel.SetDock(actions, Dock.Right); dock.Children.Add(actions);
         var label = Flat(item.Title, () => EditTodo(item)); label.HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -109,7 +148,13 @@ internal sealed partial class IslandWindow
         label.Content = title;
         ToolTip.SetTip(label, $"{item.Title}\n{item.Priority ?? "无优先级"} · {item.Color ?? "无颜色"}\n{(item.Reminder is { } reminder ? reminder.ToLocalTime().ToString("MM-dd HH:mm") : "未设置提醒")}");
         dock.Children.Add(label);
-        var border = Card(dock, outline: true); border.ContextMenu = menu;
+        var info = new[] { item.Project, item.Priority,
+            item.Deadline is { } due ? (item.DeadlinePassed(DateOnly.FromDateTime(DateTime.Today)) ? "已逾期 " : "截止 ") + due.ToString("MM-dd") : null,
+            item.Subtasks is { Length: > 0 } children ? $"子任务 {children.Count(child => child.Done)}/{children.Length}" : null };
+        var content = new StackPanel { Children = { dock } };
+        if (info.Any(field => field != null)) content.Children.Add(Muted(string.Join(" · ", info.OfType<string>())));
+        var border = Card(content, outline: true); border.ContextMenu = menu;
+        border.Padding = new Thickness(8, 3);
         if (item.Color is { } color && TodoColors.TryGetValue(color, out var hex)) border.BorderBrush = new SolidColorBrush(Color.Parse(hex));
         return border;
     }
@@ -128,14 +173,19 @@ internal sealed partial class IslandWindow
     private void ShowClipboard(string query = "")
     {
         _body.Children.Clear(); PageHeading("剪贴板", _prefs.Clipboard ? "点击复制回剪贴板，⌘V 粘贴到目标应用。" : "剪贴板记录已关闭，可在设置中启用。");
-        RenderRichClipboard();
+        string filter = "全部";
+        var filters = new[] { "全部", "收藏", "图片", "文件", "文字" };
+        var choices = new ComboBox { ItemsSource = filters, SelectedIndex = 0 };
+
         var search = new TextBox { Watermark = "搜索剪贴板", Text = query };
         _body.Children.Add(search);
         var list = new StackPanel { Spacing = 4 }; _body.Children.Add(list);
         void Render()
         {
             list.Children.Clear();
-            foreach (var value in _clipboardPinned.Concat(_clipboard).Distinct().Where(value => value.Contains(search.Text ?? "", StringComparison.OrdinalIgnoreCase)))
+            RenderRichClipboard(list, filter, search.Text ?? "", Render);
+            foreach (var value in ClipboardValues().Where(value => filter is not ("图片" or "文件") &&
+                (filter != "收藏" || _clipboardPinned.Contains(value)) && value.Contains(search.Text ?? "", StringComparison.OrdinalIgnoreCase)))
             {
                 var dock = new DockPanel();
                 var actions = Row(Flat(_clipboardPinned.Contains(value) ? "已固定" : "固定", () =>
@@ -152,12 +202,22 @@ internal sealed partial class IslandWindow
             if (list.Children.Count == 0) list.Children.Add(Empty("暂无剪贴板记录", "启用记录后，复制的文字会出现在这里。"));
         }
         search.TextChanged += (_,_) => Render();
-        _body.Children.Insert(1, Row(Flat("清空未固定记录", () => { _clipboard.Clear(); SaveClipboard(); Render(); })));
+        choices.SelectionChanged += (_, _) => { filter = choices.SelectedItem as string ?? "全部"; Render(); };
+        _body.Children.Insert(1, Row(choices, Flat("清空未固定记录", () =>
+        {
+            _clipboard.Clear();
+            _richHistory.Clear();
+            SaveRich();
+            SaveClipboard();
+            Render();
+        })));
         Render();
     }
 
     private void SaveClipboard()
     {
+        foreach (var key in _copiedAt.Keys.Except(_clipboard).ToArray()) _copiedAt.Remove(key);
+        LocalDataStore.WriteProtected("clipboard-times.json", _copiedAt);
         LocalDataStore.WriteProtected("clipboard.json", _clipboard);
         LocalDataStore.WriteProtected("clipboard-pins.json", _clipboardPinned.ToArray());
     }
@@ -170,13 +230,25 @@ internal sealed partial class IslandWindow
     private void ShowCalendar()
     {
         _body.Children.Clear();
+        _workLabels.Clear();
+        var views = new[] { "近两日", "未来 7 天", "周视图" };
+        var viewBar = Row(views.Select((view, index) => Flat(view, () =>
+        {
+            _calendarView = index;
+            _date = DateTime.Today;
+            _calendarMonth = new(_date.Year, _date.Month, 1);
+            ShowCalendar();
+        })).Append(Flat("日历设置", () => OpenSettings("日历"))).ToArray());
+        if (_calendarView >= 0) viewBar.Children[_calendarView].Classes.Add("selected");
+        _body.Children.Add(viewBar);
+        if (_calendarView == 2) { CalendarWeek(); return; }
         var header = new DockPanel(); var actions = Row(Flat("‹", () => { _calendarMonth = _calendarMonth.AddMonths(-1); ShowCalendar(); }),
             Flat("今天", () => { _date = DateTime.Today; _calendarMonth = new(_date.Year,_date.Month,1); ShowCalendar(); }),
             Flat("›", () => { _calendarMonth = _calendarMonth.AddMonths(1); ShowCalendar(); }),
-            ActionButton("刷新日历", async () => { await CalendarStore.RefreshAsync(); if (_page == "日历") ShowCalendar(); }), Flat("日历设置", () => OpenSettings("日历")));
-        DockPanel.SetDock(actions,Dock.Right); header.Children.Add(actions); header.Children.Add(Text(_calendarMonth.ToString("yyyy年M月"),18)); _body.Children.Add(header);
+            ActionButton("刷新日历", async () => { await CalendarStore.RefreshAsync(); if (_page == "日历") ShowCalendar(); }));
+        DockPanel.SetDock(actions,Dock.Right); header.Children.Add(actions); header.Children.Add(Text(_calendarMonth.ToString("yyyy年M月"),16));
         var options = CalendarStore.Options;
-        int firstDay = options.FirstDay == 2 ? 0 : 1;
+        int firstDay = options.WeekStart;
         int weekColumn = options.WeekNumbers ? 1 : 0;
         var grid = new Grid
         {
@@ -210,28 +282,26 @@ internal sealed partial class IslandWindow
         for (int index=0;index<42;index++)
         {
             var day = _calendarMonth.AddDays(index-offset);
-            var button = Flat("", () => { _date=day; ShowCalendar(); });
+            var button = Flat("", () => { _date=day; _calendarView = -1; ShowCalendar(); });
+            var holiday = CalendarStore.HolidayOn(day, events);
+            var number = Text(day.Day + (holiday == null ? "" : holiday.Off ? " 休" : " 班"), 13);
+            if (holiday != null) number.Foreground = new SolidColorBrush(Color.Parse(holiday.Off ? "#39BC89" : "#E59143"));
             button.Margin=new Thickness(2); button.Padding=new Thickness(3,6); button.HorizontalAlignment=HorizontalAlignment.Stretch;
             button.Content=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center, Spacing=2,
-                Children={Text(day.Day.ToString(),13),Muted(CalendarStore.DayLabel(day),9),Muted(TodosOn(day).Length>0 || events.Any(item=>item.Start.Date==day) ? "•" : " ",9)} };
-            if(day.Month!=_calendarMonth.Month) button.Opacity=.35;
+                Children={number,Muted(holiday?.Name ?? CalendarStore.DayLabel(day),9),Muted(TodosOn(day).Length>0 || events.Any(item=>item.Start.Date==day) ? "•" : " ",9)} };
+            if(day.Month!=_calendarMonth.Month) button.Opacity=holiday == null ? .45 : .85;
             button.Classes.Set("selected",day.Date==_date.Date);
             Grid.SetColumn(button,index%7+weekColumn); Grid.SetRow(button,index/7+1);grid.Children.Add(button);
         }
-        _body.Children.Add(Card(grid)); _body.Children.Add(Text($"{_date:M月d日 dddd} · {CalendarStore.LunarDateText(_date)}",14));
-        var agenda=CalendarStore.Events(_date.Date,_date.Date.AddDays(1));
-        var allDay = new StackPanel { Spacing = 4 };
-        foreach(var item in agenda)
-        {
-            var details=new StackPanel { Spacing=4, Children={Text(item.Title),Muted(item.AllDay ? "全天" : $"{item.Start:HH:mm} – {item.End:HH:mm}")} };
-            if(Uri.TryCreate(item.Link,UriKind.Absolute,out var link) && link.Scheme=="https") details.Children.Add(ActionButton("打开日程链接",async()=>await MacServices.Open(link.AbsoluteUri)));
-            var target = options.FoldAllDay && item.AllDay ? allDay : _body;
-            target.Children.Add(Card(details, outline: true));
-        }
-        if (allDay.Children.Count > 0)
-            _body.Children.Add(new Expander { Header = $"全天日程（{allDay.Children.Count}）", Content = allDay });
-        foreach(var item in TodosOn(_date)) _body.Children.Add(TodoRow(item,_date));
-        _body.Children.Add(Flat("＋ 添加当天待办",()=>{_page="待办";UpdateNavigation();ShowTodo();}));
-        if(agenda.Length==0 && TodosOn(_date).Length==0) _body.Children.Add(Muted("这一天暂无安排"));
+        var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("*,14,*") };
+        var month = new StackPanel { Children = { header, Card(grid) } };
+        Grid.SetColumn(month, 2);
+        columns.Children.Add(month);
+        var list = new StackPanel { Spacing = 8 };
+        columns.Children.Add(new ScrollViewer { Content = list, MaxHeight = 435 });
+        _body.Children.Add(columns);
+        int days = _calendarView switch { 0 => 2, 1 => 7, _ => 1 };
+        var entries = Schedule(_date, days);
+        for (int i = 0; i < days; i++) list.Children.Add(CalendarDay(_date.AddDays(i), entries, false));
     }
 }

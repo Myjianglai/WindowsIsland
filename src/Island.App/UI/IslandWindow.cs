@@ -519,6 +519,18 @@ internal sealed partial class IslandWindow : Window
         var panelSize = ExpandedSize();
         double panelWidth = panelSize.Width;
         double panelHeight = panelSize.Height;
+        FrameworkElement? agentCard = null;
+        double noticeWidth = 0, noticeHeight = 0;
+        if ((visualState == IslandState.Banner || showAgentBelow) && message?.AgentNotice is not null)
+        {
+            agentCard = BuildAgentNotice(message);
+            agentCard.Resources.MergedDictionaries.Add(Resources);
+            System.Windows.Documents.TextElement.SetFontFamily(agentCard, FontFamily);
+            var style = AgentReminders.Options.Appearance.Style;
+            noticeWidth = Math.Min(panelWidth, AgentNoticeCard.PreferredWidth(style));
+            agentCard.Measure(new Size(noticeWidth, Math.Min(panelHeight, AgentNoticeCard.MaximumHeight + 14)));
+            noticeHeight = Math.Ceiling(agentCard.DesiredSize.Height);
+        }
         if (visualState == IslandState.Expanded)
         {
             double scale = _preferences.Scale / 100d;
@@ -559,7 +571,7 @@ internal sealed partial class IslandWindow : Window
         var (width, height) = visualState switch
         {
             IslandState.Expanded => (panelWidth, panelHeight),
-            IslandState.Banner when message?.AgentNotice is not null => AgentNoticeSize(message),
+            IslandState.Banner when agentCard is not null => (noticeWidth, noticeHeight),
             IslandState.Banner => (390d, 144d),
             IslandState.MessagePreview => (Math.Min(ActivityPanel.Options.Reminder == MessageReminder.Banner ? 395 : 495, panelWidth),
                 ActivityPanel.Options.Reminder == MessageReminder.Panel && _tabs.Activity.PreviewMessageCount > 1 ? 210d : 138d),
@@ -616,7 +628,7 @@ internal sealed partial class IslandWindow : Window
             {
                 IslandState.Expanded => _tabs,
                 IslandState.MessagePreview => MessageCardHost(false),
-                _ when message?.AgentNotice is not null => BuildAgentNotice(message),
+                _ when agentCard is not null => agentCard,
                 _ => BannerContent(message!)
             };
             if (visualState == IslandState.Expanded)
@@ -631,14 +643,11 @@ internal sealed partial class IslandWindow : Window
                 else { _tabs.BeginAnimation(OpacityProperty, null); _tabs.Opacity = 1; }
             }
         }
-        if (showAgentBelow && message is not null)
+        if (showAgentBelow && agentCard is not null)
         {
-            var (noticeWidth, noticeHeight) = AgentNoticeSize(message);
             _messageBanner.PlacementTarget = _surface;
             _messageBanner.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-            var host = new Border { Width = noticeWidth, MinHeight = noticeHeight,
-                Padding = new Thickness(0, 0, 0, 3), Child = BuildAgentNotice(message) };
-            host.Resources.MergedDictionaries.Add(Resources);
+            var host = new Border { Width = noticeWidth, Height = noticeHeight, Child = agentCard };
             _messageBanner.Child = host;
             _messageBanner.IsOpen = true;
         }
@@ -1128,18 +1137,6 @@ internal sealed partial class IslandWindow : Window
         }
         if (completed is not null) fade.Completed += (_, _) => completed();
         content.BeginAnimation(OpacityProperty, fade);
-    }
-
-    private static (double Width, double Height) AgentNoticeSize(IslandEvent message)
-    {
-        var appearance = AgentReminders.Options.Appearance;
-        double width = appearance.Style switch { AgentNoticeStyle.Compact => 320, AgentNoticeStyle.Wings => 445, _ => 385 };
-        var detail = message.AgentNotice?.Detail;
-        int lines = message.AgentNotice?.Kind == AgentNoticeKind.Approval ? appearance.CommandLines :
-            appearance.MessageLines > 0 ? appearance.MessageLines : 12;
-        double contentHeight = string.IsNullOrEmpty(detail) ? 0 : 19 * Math.Clamp(
-            Math.Min(lines, Math.Max(1, detail.Length / 39 + detail.Count(ch => ch == '\n') + 1)), 1, 12);
-        return (width, Math.Min(310, 72 + contentHeight + (message.AgentNotice is { Kind: AgentNoticeKind.Approval, Preview: true } ? 36 : 0)));
     }
 
     private FrameworkElement BuildAgentNotice(IslandEvent message) => AgentNoticeCard.Build(message,

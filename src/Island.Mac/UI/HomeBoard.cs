@@ -49,7 +49,7 @@ internal sealed partial class IslandWindow
         var systemButton=Flat("",()=>SelectPage("系统"));systemButton.Content=system;systemButton.Padding=new Thickness(0);
         Avalonia.Automation.AutomationProperties.SetName(systemButton,"查看系统状态");
         Add(0,1,systemButton);
-        var countdown=Load<Countdown>("home-countdown.json");
+        var countdown = NextCountdown();
         var heading=new DockPanel();
         var edit=Flat("",()=>{_body.Children.Clear();ShowCountdown();});edit.Content=LibraryIcon("edit",12);edit.Padding=new Thickness(0);
         ToolTip.SetTip(edit,"编辑倒计时");Avalonia.Automation.AutomationProperties.SetName(edit,"编辑倒计时");DockPanel.SetDock(edit,Dock.Right);heading.Children.Add(edit);

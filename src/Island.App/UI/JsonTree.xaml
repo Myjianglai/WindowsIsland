@@ -1,0 +1,90 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <HierarchicalDataTemplate x:Key="JsonTreeNode" ItemsSource="{Binding Children}">
+    <TextBlock Padding="2,2" TextWrapping="NoWrap" Foreground="{DynamicResource IslandInk}">
+      <Run Text="{Binding Prefix, Mode=OneWay}" />
+      <Run Text="{Binding Preview, Mode=OneWay}">
+        <Run.Style>
+          <Style TargetType="Run">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Kind}" Value="String">
+                <Setter Property="Foreground" Value="{DynamicResource JsonTreeString}" />
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Kind}" Value="Number">
+                <Setter Property="Foreground" Value="{DynamicResource JsonTreeNumber}" />
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Kind}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource JsonTreeBoolean}" />
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Kind}" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource JsonTreeBoolean}" />
+              </DataTrigger>
+              <DataTrigger Binding="{Binding Kind}" Value="Null">
+                <Setter Property="Foreground" Value="{DynamicResource IslandMuted}" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Run.Style>
+      </Run>
+      <Run Text="{Binding Count, Mode=OneWay}" Foreground="{DynamicResource IslandMuted}" />
+    </TextBlock>
+  </HierarchicalDataTemplate>
+
+  <Style x:Key="JsonTreeItem" TargetType="TreeViewItem">
+    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+    <Setter Property="ItemsPanel">
+      <Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></Setter.Value>
+    </Setter>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TreeViewItem">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border x:Name="RowFace" Background="Transparent" MinHeight="21" CornerRadius="3">
+              <DockPanel>
+                <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="17" Focusable="False"
+                              Foreground="{DynamicResource IslandMuted}"
+                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                      <Border Background="Transparent">
+                        <Path x:Name="Arrow" Data="M 0,0 L 5,4 L 0,8 Z"
+                              Fill="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Arrow" Property="Data" Value="M 0,0 L 8,0 L 4,5 Z" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </ToggleButton.Template>
+                </ToggleButton>
+                <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+            <Border x:Name="ChildrenGuide" Grid.Row="1" Margin="8,0,0,0" Padding="9,0,0,0"
+                    BorderBrush="{DynamicResource IslandEdge}" BorderThickness="1,0,0,0">
+              <ItemsPresenter x:Name="ItemsHost" />
+            </Border>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsExpanded" Value="False">
+              <Setter TargetName="ChildrenGuide" Property="Visibility" Value="Collapsed" />
+            </Trigger>
+            <Trigger Property="HasItems" Value="False">
+              <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="RowFace" Property="Background" Value="{DynamicResource IslandTile}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>

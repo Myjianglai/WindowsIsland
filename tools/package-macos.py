@@ -35,7 +35,7 @@ def package(sdk: str, project: Path, output: Path, version: str, rid: str) -> Pa
         "CFBundleVersion": version,
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
-        "NSAppleEventsUsageDescription": "灵动岛需要读取和控制 Apple Music、Spotify，或通过全局快捷键控制网易云音乐。",
+        "NSAppleEventsUsageDescription": "灵动岛根据已启用的功能控制音乐、读取前台窗口和 Dock 角标，或将所选剪贴板内容粘贴到原应用。",
     })
     executable = publish / "IslandMac"
     with executable.open("rb") as handle:

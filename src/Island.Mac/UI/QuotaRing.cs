@@ -10,6 +10,8 @@ internal sealed partial class IslandWindow
     private Control QuotaRing(double used)
     {
         used = double.IsFinite(used) ? Math.Clamp(used, 0, 100) : 0;
+        if (_prefs.RemainingQuota) used = 100 - used;
+        if (!_prefs.UseQuotaRing) return new ProgressBar { Value = used, Maximum = 100, Height = 6 };
         var ring = new Grid { Width = 52, Height = 52 };
         ring.Children.Add(new Avalonia.Controls.Shapes.Ellipse
         {

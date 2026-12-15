@@ -26,15 +26,17 @@ internal static class WorkBuddySessions
     internal static bool Detected => Roots.Any(root => File.Exists(Path.Combine(root, "workbuddy.db")) ||
         Directory.Exists(Path.Combine(root, "projects")) || Directory.Exists(Path.Combine(root, "sessions")));
 
-    internal static AgentActivity[]? Read(DateTimeOffset cutoff)
+    internal static (bool Running, AgentActivity[] Sessions) Read(DateTimeOffset cutoff)
     {
+        bool domesticRunning = ProcessNames[..2].Any(LocalAiDiscovery.IsRunning);
+        bool globalRunning = ProcessNames[2..].Any(LocalAiDiscovery.IsRunning);
         var sessions = new List<AgentActivity>();
         foreach (var root in Roots)
         {
             if (!Directory.Exists(root)) continue;
             var database = Path.Combine(root, "workbuddy.db");
             bool global = Path.GetFileName(Path.TrimEndingDirectorySeparator(root)).Equals(".workbuddy-ai", StringComparison.OrdinalIgnoreCase);
-            bool running = (global ? ProcessNames[2..] : ProcessNames[..2]).Any(LocalAiDiscovery.IsRunning);
+            bool running = global ? globalRunning : domesticRunning;
             if (File.Exists(database))
             {
                 var entries = ReadDatabase(database, cutoff, global, running);
@@ -46,7 +48,8 @@ internal static class WorkBuddySessions
             }
             sessions.AddRange(ReadLogs(root, cutoff, global, running));
         }
-        return sessions.OrderByDescending(item => item.Time).DistinctBy(item => item.Id).Take(50).ToArray();
+        return (domesticRunning || globalRunning,
+            sessions.OrderByDescending(item => item.Time).DistinctBy(item => item.Id).Take(50).ToArray());
     }
 
     private static IEnumerable<AgentActivity> ReadLogs(string root, DateTimeOffset cutoff, bool global, bool running)

@@ -12,7 +12,7 @@ namespace Island.App.Persistence;
 
 internal static class TodoSpreadsheet
 {
-    private static readonly string[] Headers = ["标题", "提醒时间", "每周重复", "完成时间", "ID", "已提醒时间", "URL", "开始时间", "结束时间", "分钟数", "计划日期", "工时明细", "优先级", "颜色"];
+    private static readonly string[] Headers = ["标题", "提醒时间", "每周重复", "完成时间", "ID", "已提醒时间", "URL", "开始时间", "结束时间", "分钟数", "计划日期", "工时明细", "优先级", "颜色", "原计划日期", "项目", "归档", "截止日", "备注", "子任务"];
     private static readonly string[] Days = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
     public static void Export(string path, IReadOnlyList<TodoItem> items)
@@ -47,6 +47,13 @@ internal static class TodoSpreadsheet
             sheet.Cell(row, 12).Value = JsonSerializer.Serialize(item.Pause(DateTimeOffset.Now).Sessions);
             sheet.Cell(row, 13).Value = item.Priority ?? "";
             sheet.Cell(row, 14).Value = item.Color ?? "";
+            sheet.Cell(row, 15).Value = item.CarriedFrom?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+            sheet.Cell(row, 16).Value = item.Project ?? "";
+            sheet.Cell(row, 17).Value = item.Archived ? "是" : "";
+            sheet.Cell(row, 18).Value = item.Deadline?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+            sheet.Cell(row, 19).Value = item.Note ?? "";
+            if (item.Subtasks is { Length: > 0 } subtasks)
+                sheet.Cell(row, 20).Value = JsonSerializer.Serialize(subtasks);
         }
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".xlsx";
         try
@@ -106,7 +113,13 @@ internal static class TodoSpreadsheet
                 Date(Cell(10), row.RowNumber()) is { } planned ? DateOnly.FromDateTime(planned.DateTime) : null,
                 Cell(12)?.GetString() is { Length: > 0 } priority ? priority : null,
                 Cell(13)?.GetString() is { Length: > 0 } color ? color : null,
-                ReadSessions(Cell(11), row.RowNumber())));
+                ReadSessions(Cell(11), row.RowNumber()),
+                CarriedFrom: Date(Cell(14), row.RowNumber()) is { } origin ? DateOnly.FromDateTime(origin.DateTime) : null,
+                Project: Cell(15)?.GetString().Trim() is { Length: > 0 } project ? project : null,
+                Archived: completed.HasValue && weekly == 0 && Cell(16)?.GetString().Trim() == "是",
+                Deadline: Date(Cell(17), row.RowNumber()) is { } due ? DateOnly.FromDateTime(due.DateTime) : null,
+                Note: Cell(18)?.GetString() is { Length: > 0 } note ? note : null,
+                Subtasks: ReadSubtasks(Cell(19), row.RowNumber())));
         }
         return items.Select(item => item.IsTiming ? item.Pause(item.StartedAt ?? DateTimeOffset.Now) : item).ToArray();
     }
@@ -118,8 +131,8 @@ internal static class TodoSpreadsheet
         return existing.Concat(imported.Where(item => ids.Add(item.Id) && tasks.Add(Identity(item)))).ToArray();
     }
 
-    private static (string Title, DateTimeOffset? Reminder, int Weekly, DateTimeOffset? Completed, string? Url, DateOnly? Day) Identity(TodoItem item) =>
-        (item.Title, item.Reminder, item.Weekly, item.CompletedAt, item.Url, item.PlannedDay);
+    private static (string Title, DateTimeOffset? Reminder, int Weekly, DateTimeOffset? Completed, string? Url, DateOnly? Day, string? Project) Identity(TodoItem item) =>
+        (item.Title, item.Reminder, item.Weekly, item.CompletedAt, item.Url, item.PlannedDay, item.Project?.ToUpperInvariant());
 
     private static WorkSession[]? ReadSessions(IXLCell? cell, int row)
     {
@@ -137,6 +150,20 @@ internal static class TodoSpreadsheet
             return ordered;
         }
         catch (JsonException) { throw new InvalidDataException($"第 {row} 行的工时明细格式无效。"); }
+    }
+
+    private static TodoSubtask[]? ReadSubtasks(IXLCell? cell, int row)
+    {
+        if (cell is null || cell.IsEmpty()) return null;
+        try
+        {
+            var tasks = JsonSerializer.Deserialize<TodoSubtask[]>(cell.GetString());
+            if (tasks is not null && tasks.All(task => task is not null && task.Id != Guid.Empty &&
+                !string.IsNullOrWhiteSpace(task.Title)) && tasks.Select(task => task.Id).Distinct().Count() == tasks.Length)
+                return tasks;
+        }
+        catch (JsonException) { }
+        throw new InvalidDataException($"第 {row} 行的子任务格式无效。");
     }
 
     private static DateTimeOffset? Date(IXLCell? cell, int row)

@@ -1,14 +1,16 @@
 using System;
+using static Island.App.Persistence.CountdownDates;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Island.App.Persistence;
 
 namespace Island.App.UI;
 
-internal sealed record HomeCountdownEntry(string Name, string Date, bool Lunar);
+
 
 internal sealed class HomeCountdown : ContentControl
 {
@@ -47,77 +49,130 @@ internal sealed class HomeCountdown : ContentControl
     {
         var entry = _entries.ElementAtOrDefault(_selected);
         var target = Target(entry ?? new("春节", "01-01", true), _day);
-        var title = ExpandedTabs.Label("✧  距离" + (entry?.Name ?? "春节"), 13, IslandTheme.Muted);
+        var title = ExpandedTabs.Label(entry?.Name ?? "春节", 13);
+        title.FontWeight = FontWeights.SemiBold;
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.ToolTip = title.Text;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         var edit = ExpandedTabs.MakeFlatButton("✎");
         edit.ToolTip = "编辑倒计时";
+        AutomationProperties.SetName(edit, "编辑倒计时");
+        edit.Width = 22;
+        edit.Padding = new Thickness(0);
+        edit.Margin = new Thickness(4, 0, 0, 0);
         edit.Click += (_, _) => Edit(entry);
         DockPanel.SetDock(edit, Dock.Right);
         var head = new DockPanel { Children = { edit, title } };
         DockPanel.SetDock(head, Dock.Top);
-        var days = ExpandedTabs.Label(target is { } date ? $"{(date - _day).Days} 天" : "—", 34);
-        days.Foreground = SettingsRows.Brush("#F778A9");
+        int? delta = target is { } date ? (date - _day).Days : null;
+        var days = ExpandedTabs.Label(delta switch
+            { 0 => "就是今天", int count => $"{Math.Abs(count)}", _ => "—" }, delta == 0 ? 22 : 35, IslandTheme.Accent);
         days.FontWeight = FontWeights.Bold;
-        var body = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Children =
+        var amount = new StackPanel { Orientation = Orientation.Horizontal, Children = { days } };
+        if (delta is int remaining && remaining != 0)
         {
-            days, ExpandedTabs.Label(target?.ToString("yyyy年M月d日") ?? "无有效日期", 13, IslandTheme.Muted)
-        } };
+            var unit = ExpandedTabs.Label(remaining < 0 ? " 天前" : " 天后", 11, IslandTheme.Muted);
+            unit.VerticalAlignment = VerticalAlignment.Bottom;
+            unit.Margin = new Thickness(2, 0, 0, 6);
+            amount.Children.Add(unit);
+        }
+        var when = ExpandedTabs.Label(target?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "无有效日期", 12, IslandTheme.Muted);
+        string meta = entry?.Lunar == true || entry is null
+            ? target is { } lunarTarget ? "农历 " + CalendarStore.LunarDateText(lunarTarget) : ""
+            : entry.Date.Count(ch => ch == '-') == 1 ? "每年重复" : "";
+        var metadata = ExpandedTabs.Label(meta, 11, IslandTheme.Muted);
+        metadata.Visibility = meta.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var body = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Children = { amount, when, metadata } };
+        var layout = new DockPanel { Children = { head } };
         if (_entries.Length > 1)
         {
-            var next = ExpandedTabs.MakeFlatButton("›");
+            var next = ExpandedTabs.MakeFlatButton("");
+            next.Margin = new Thickness(0);
+            next.Padding = new Thickness(0);
+            next.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            next.Content = body;
             next.ToolTip = "切换倒计时";
+            AutomationProperties.SetName(next, "切换倒计时");
             next.Click += (_, _) => { _selected = (_selected + 1) % _entries.Length; Render(); };
-            DockPanel.SetDock(next, Dock.Right);
-            head.Children.Insert(0, next);
+            var position = ExpandedTabs.Label($"{_selected + 1}/{_entries.Length}", 10, IslandTheme.Muted);
+            position.HorizontalAlignment = HorizontalAlignment.Right;
+            DockPanel.SetDock(position, Dock.Bottom);
+            layout.Children.Add(position);
+            layout.Children.Add(next);
         }
-        Content = new DockPanel { Children = { head, body } };
+        else layout.Children.Add(body);
+        Content = layout;
     }
 
     private void Edit(HomeCountdownEntry? entry)
     {
         bool wasEditing = IsEditing;
         IsEditing = true;
-        var name = new TextBox { Text = entry?.Name ?? "", MaxLength = 24, ToolTip = "生日、纪念日等" };
-        var date = new TextBox { Text = entry?.Date ?? "", MaxLength = 12, Margin = new Thickness(0, 4, 0, 3) };
-        var hint = ExpandedTabs.Label("写 12-25 即每年", 11, IslandTheme.Muted);
-        var lunar = new CheckBox { Content = "农历", IsChecked = entry?.Lunar == true, VerticalAlignment = VerticalAlignment.Center };
-        lunar.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
-        var save = ExpandedTabs.MakeFlatButton("✓");
-        save.ToolTip = "保存倒计时";
-        var add = ExpandedTabs.MakeFlatButton("＋");
-        add.ToolTip = "保存并新增";
-        var remove = ExpandedTabs.MakeFlatButton("×");
-        remove.ToolTip = "删除倒计时";
+        bool lunar = entry?.Lunar == true;
+        var name = Field("事项名称", "生日或纪念日", entry?.Name, 24);
+        var date = Field("目标日期", "", entry?.Date, 24);
+        var hint = ExpandedTabs.Label("", 10.5, IslandTheme.Muted);
+        hint.Margin = new Thickness(0, 4, 0, 4);
+        var solar = Action("公历", "使用公历", 27);
+        var lunarButton = Action("农历", "使用农历", 27);
+        var save = Action("✓", "保存倒计时");
+        save.SetResourceReference(Control.ForegroundProperty, IslandTheme.Accent);
+        var add = Action("＋", "保存并新增");
+        if (_entries.Length + (entry is null ? 1 : 0) >= 20) add.Visibility = Visibility.Collapsed;
+        var remove = Action("×", "删除倒计时");
         remove.Visibility = entry is null ? Visibility.Collapsed : Visibility.Visible;
-        var actions = new WrapPanel { Children = { lunar, remove, add, save } };
-        foreach (var box in new[] { name, date })
+        var calendars = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(1),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { solar, lunarButton } } };
+        calendars.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, Children = { remove, add, save } };
+        DockPanel.SetDock(commands, Dock.Right);
+        var actions = new DockPanel { Children = { commands, calendars } };
+        void Hint()
         {
-            box.SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
-            box.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
-            box.Padding = new Thickness(3);
+            string normalized = Normalize(date.Text, lunar);
+            var target = Target(new("", normalized, lunar), _day);
+            hint.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
+            hint.Text = target is { } day
+                ? $"{(normalized.Count(ch => ch == '-') == 1 ? "每年 · " : "")}{day:yyyy-MM-dd}"
+                : lunar ? "月-日 · 可写闰月" : "月-日表示每年";
+            hint.ToolTip = target is { } preview && lunar ? CalendarStore.LunarDateText(preview) + " · " + hint.Text : hint.Text;
+        }
+        void Error(string message)
+        {
+            hint.Text = message;
+            hint.ToolTip = message;
+            hint.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Alert);
         }
         void Save(bool another)
         {
-            var value = new HomeCountdownEntry(name.Text.Trim(), date.Text.Trim(), lunar.IsChecked == true);
-            if (value.Name.Length == 0 || Target(value, _day) is null) { hint.Text = "请输入名称和有效日期"; return; }
+            var value = new HomeCountdownEntry(name.Text.Trim(), Normalize(date.Text, lunar), lunar);
+            if (value.Name.Length == 0) { Error("请输入事项名称"); name.Focus(); return; }
+            if (Target(value, _day) is null) { Error("请输入有效日期"); date.Focus(); return; }
             var updated = _entries.ToList();
-            if (entry is null) { if (updated.Count >= 20) { hint.Text = "最多 20 个倒计时"; return; } updated.Add(value); }
+            if (entry is null) { if (updated.Count >= 20) { Error("最多 20 个倒计时"); return; } updated.Add(value); }
             else updated[_selected] = value;
-            if (!Write(updated.ToArray())) { hint.Text = "无法保存，请重试"; return; }
+            if (!Write(updated.ToArray())) { Error("无法保存，请重试"); return; }
             if (entry is null) _selected = updated.Count - 1;
             if (another) Edit(null);
             else Finish();
         }
         remove.Click += (_, _) =>
         {
-            if (!Write(_entries.Where((_, index) => index != _selected).ToArray())) { hint.Text = "无法删除，请重试"; return; }
-            _selected = 0;
+            if (!Write(_entries.Where((_, index) => index != _selected).ToArray())) { Error("无法删除，请重试"); return; }
+            _selected = Math.Clamp(_selected, 0, Math.Max(0, _entries.Length - 1));
             Finish();
         };
-        lunar.Click += (_, _) =>
+        void UpdateCalendar()
         {
-            bool toLunar = lunar.IsChecked == true;
-            var previous = new HomeCountdownEntry("", date.Text.Trim(), !toLunar);
+            date.Tag = lunar ? "八月十五 / 08-15" : "2027-01-01";
+            solar.SetResourceReference(Control.BackgroundProperty, lunar ? IslandTheme.MessagePanel : IslandTheme.MessageCard);
+            lunarButton.SetResourceReference(Control.BackgroundProperty, lunar ? IslandTheme.MessageCard : IslandTheme.MessagePanel);
+        }
+        void SwitchCalendar(bool toLunar)
+        {
+            if (lunar == toLunar) return;
+            var previous = new HomeCountdownEntry("", Normalize(date.Text, lunar), lunar);
+            lunar = toLunar;
             if (Target(previous, _day) is { } target)
             {
                 bool yearly = previous.Date.Count(ch => ch == '-') == 1;
@@ -133,8 +188,12 @@ internal sealed class HomeCountdown : ContentControl
                     date.Text = yearly ? suffix : $"{year:0000}-{suffix}";
                 }
             }
-            hint.Text = toLunar ? "农历：月-日，支持闰月" : "写 12-25 即每年";
-        };
+            UpdateCalendar();
+            Hint();
+        }
+        solar.Click += (_, _) => SwitchCalendar(false);
+        lunarButton.Click += (_, _) => SwitchCalendar(true);
+        date.TextChanged += (_, _) => Hint();
         save.Click += (_, _) => Save(false);
         add.Click += (_, _) => Save(true);
         var form = new StackPanel { Children = { name, date, hint, actions } };
@@ -143,9 +202,33 @@ internal sealed class HomeCountdown : ContentControl
             if (e.Key == Key.Escape) { e.Handled = true; Finish(); }
             if (e.Key == Key.Enter && e.OriginalSource is TextBox) { e.Handled = true; Save(false); }
         };
+        UpdateCalendar();
+        Hint();
         Content = form;
         if (!wasEditing) EditingChanged?.Invoke(true);
         name.Focus();
+    }
+
+    private static TextBox Field(string label, string hint, string? value, int limit)
+    {
+        var input = new TextBox { Text = value ?? "", Tag = hint, MaxLength = limit };
+        AutomationProperties.SetName(input, label);
+        input.SetResourceReference(StyleProperty, "CountdownInput");
+        return input;
+    }
+
+    private static Button Action(string glyph, string label, double width = 20)
+    {
+        var button = ExpandedTabs.MakeButton(glyph);
+        button.Width = width;
+        button.Height = 23;
+        button.FontSize = 11;
+        button.Margin = new Thickness(0);
+        button.Padding = new Thickness(0);
+        button.Focusable = true;
+        button.ToolTip = label;
+        AutomationProperties.SetName(button, label);
+        return button;
     }
 
     private bool Write(HomeCountdownEntry[] entries)
@@ -154,38 +237,4 @@ internal sealed class HomeCountdown : ContentControl
         catch (Exception) { return false; }
     }
 
-    internal static DateTime? Target(HomeCountdownEntry entry, DateTime today)
-    {
-        var fields = entry.Date.Split('-');
-        if (fields.Length is not (2 or 3)) return null;
-        bool yearly = fields.Length == 2;
-        int year = today.Year;
-        if (!yearly && (!int.TryParse(fields[0], out year) || year is < 1 or > 9999)) return null;
-        string monthText = fields[^2];
-        bool leap = entry.Lunar && monthText.StartsWith('闰');
-        if (!int.TryParse(leap ? monthText[1..] : monthText, out int month) || month is < 1 or > 12 ||
-            !int.TryParse(fields[^1], out int day) || day is < 1 or > 31) return null;
-        var lunar = new ChineseLunisolarCalendar();
-        for (int candidate = yearly && entry.Lunar ? Math.Max(year - 1, 1) : year;
-             candidate <= Math.Min(year + (yearly ? (entry.Lunar && leap ? 20 : 8) : 0), 9999); candidate++)
-        {
-            DateTime date;
-            if (!entry.Lunar)
-            {
-                if (day > DateTime.DaysInMonth(candidate, month)) continue;
-                date = new DateTime(candidate, month, day);
-            }
-            else
-            {
-                if (candidate < 1901 || candidate > 2100) continue;
-                int inserted = lunar.GetLeapMonth(candidate);
-                if (leap && inserted != month + 1) continue;
-                int actual = leap || inserted > 0 && month >= inserted ? month + 1 : month;
-                if (day > lunar.GetDaysInMonth(candidate, actual)) continue;
-                date = lunar.ToDateTime(candidate, actual, day, 0, 0, 0, 0);
-            }
-            if (!yearly || date >= today.Date) return date;
-        }
-        return null;
-    }
 }

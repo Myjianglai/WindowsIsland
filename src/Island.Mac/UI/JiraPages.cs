@@ -155,12 +155,39 @@ internal sealed partial class IslandWindow
     {
         _body.Children.Clear();PageHeading("创建 Jira 任务","从服务端读取可创建字段，提交前检查必填项。");
         if(_jiraCredentials is null){_body.Children.Add(Primary("连接 Jira",()=>OpenSettings("Jira")));return;}
-        var project=new TextBox{Watermark="项目代号，如 HB",Width=170};var type=new TextBox{Watermark="任务类型，如 开发",Width=170,Text="开发"};
-        var parent=new TextBox{Watermark="父任务单号（子任务必填）",Width=220};
-        var form=new StackPanel{Spacing=8};string? issueType=null;bool subtask=false;var readers=new Dictionary<string,Func<object?>>();
-        var demand = new TextBox { Watermark = "关联需求单号（PH / PRP，可留空）", Width = 240 };
-        _body.Children.Add(Row(project, type, parent));
-        _body.Children.Add(Row(demand, Flat("字段设置", () => OpenSettings("建单"))));
+        var project = new TextBox { Watermark = "项目代号，如 HB" };
+        var type = new TextBox { Watermark = "任务类型", Text = "开发" };
+        var parent = new TextBox { Watermark = "父任务单号（仅子任务）" };
+        var demand = new TextBox { Watermark = "关联需求单号（PH / PRP，可留空）" };
+        var subject = new TextBox { Watermark = "填写任务主题" };
+        var form = new StackPanel { Spacing = 8 };
+        string? issueType = null;
+        bool subtask = false;
+        var readers = new Dictionary<string, Func<object?>>();
+
+        StackPanel Field(string label, Control input) =>
+            new() { Spacing = 5, Children = { Muted(label), input } };
+        Grid Pair(Control left, Control right)
+        {
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*") };
+            grid.Children.Add(left);
+            Grid.SetColumn(right, 2);
+            grid.Children.Add(right);
+            return grid;
+        }
+
+        _body.Children.Add(Card(new StackPanel
+        {
+            Spacing = 8,
+            Children = { Pair(Field("任务类型", type), Field("目标项目", project)),
+                Pair(Field("父任务", parent), Field("关联需求", demand)) }
+        }, outline: true));
+        var taskInfo = new StackPanel { Spacing = 8, Children = {
+            Text("任务信息", 16), Field("主题", subject),
+            Muted("填写目标项目和任务类型后，读取 Jira 字段以加载当前项目支持的选项。")
+        } };
+        _body.Children.Add(Card(taskInfo, outline: true));
+        _body.Children.Add(Flat("字段设置", () => OpenSettings("建单")));
         _body.Children.Add(ActionButton("读取创建字段",async()=>
         {
             string creationProject = project.Text?.Trim() ?? "";
@@ -210,7 +237,27 @@ internal sealed partial class IslandWindow
                     };
                 }
                 var options=JiraClient.Items(field["allowedValues"]).ToArray();Control editor;
-                if(options.Length>0 && schema!="array")
+                if (pair.Key == "summary")
+                {
+                    if (string.IsNullOrWhiteSpace(subject.Text)) subject.Text = initial;
+                    readers[pair.Key] = () => string.IsNullOrWhiteSpace(subject.Text)
+                        ? throw new InvalidOperationException("请填写任务主题。") : subject.Text.Trim();
+                    continue;
+                }
+                if (options.Length > 0 && schema == "array")
+                {
+                    var choices = new ListBox { MaxHeight = 140, SelectionMode = SelectionMode.Multiple };
+                    var values = options.Select(option => new JiraOption(JiraClient.Text(option["id"]),
+                        JiraClient.Text(option["value"] ?? option["name"] ?? option["id"]))).Where(option => option.Id.Length > 0).ToArray();
+                    choices.ItemsSource = values;
+                    var defaults = initial.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    foreach (var option in values.Where(option => defaults.Contains(option.Id) || defaults.Contains(option.Label)))
+                        choices.SelectedItems?.Add(option);
+                    editor = choices;
+                    readers[pair.Key] = () => choices.SelectedItems is { Count: > 0 } selected
+                        ? selected.OfType<JiraOption>().Select(option => new { id = option.Id }).ToArray() : null;
+                }
+                else if(options.Length>0 && schema!="array")
                 {
                     var select=new ComboBox{ItemsSource=options.Select(option=>new JiraOption(JiraClient.Text(option["id"]??option["value"]??option["name"]),JiraClient.Text(option["value"]??option["name"]??option["id"]))).ToArray(),HorizontalAlignment=HorizontalAlignment.Stretch};
                     select.SelectedItem = ((JiraOption[])select.ItemsSource!).FirstOrDefault(option =>
@@ -273,6 +320,6 @@ internal sealed partial class IslandWindow
                 _status.Text = $"已创建 {createdKey}";
             });form.Children.Add(submit);
         }));
-        _body.Children.Add(form);
+        taskInfo.Children.Add(form);
     }
 }

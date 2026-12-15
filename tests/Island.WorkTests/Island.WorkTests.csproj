@@ -10,5 +10,6 @@
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <Compile Include="../../src/Island.App/Persistence/TodoStore.cs" Link="TodoStore.cs" />
     <Compile Include="../../src/Island.App/Persistence/TodoSpreadsheet.cs" Link="TodoSpreadsheet.cs" />
+    <Compile Include="../../src/Island.App/Persistence/NotesStore.cs" Link="NotesStore.cs" />
   </ItemGroup>
 </Project>

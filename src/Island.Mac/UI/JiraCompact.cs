@@ -117,7 +117,7 @@ internal sealed partial class IslandWindow
 
     private (string Caption, MetricChip[] Chips, bool Stale) CompactPresentation(DateTime now)
     {
-        string clock = CompactClock(now);
+        string clock = _prefs.Clock ? CompactClock(now) : "Island";
         if(ShowJiraSettlement)return SettlementPresentation(now);
         if (_jiraCredentials is null) return (clock, [], false);
         var definitions = _jiraHoursQuery.Metrics(_completedBasis);

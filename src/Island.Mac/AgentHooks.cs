@@ -68,15 +68,30 @@ internal static partial class AgentHooks
             if(detail.Length>32768){omitted=true;detail=tool+" · 参数过长，请在原应用查看完整请求。";}
             request=Guid.NewGuid().ToString("N");
         }
-        if(question)detail="请在原会话查看并回答 Agent 的问题。";
+        if (question)
+        {
+            detail = "请在原会话回答。";
+            if (input.TryGetProperty("tool_input", out var questionInput) && questionInput.ValueKind == JsonValueKind.Object &&
+                questionInput.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array)
+            {
+                var prompts = questions.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.Object)
+                    .Select(entry => Read(entry, "question")).OfType<string>().Take(8);
+                detail = string.Join("\n", prompts.Append(detail));
+            }
+        }
         var host=MacAgentPlatform.Host();
         var rawAnswer=Read(input,"last_assistant_message")?.TrimEnd();
         string? marker=rawAnswer?.Split('\n').LastOrDefault()?.Trim();
+        if (rawAnswer is { Length: > 16384 })
+        {
+            int limit = char.IsHighSurrogate(rawAnswer[16383]) ? 16383 : 16384;
+            rawAnswer = rawAnswer[..limit] + "\n…";
+        }
         return new(id,source,title??(workspace is null?source:Path.GetFileName(workspace.TrimEnd('/'))),
             state,DateTimeOffset.UtcNow,Read(input,"model"),workspace,
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ORCA_PANE_KEY")),
             Read(input,"transcript_path"),kind,Read(input,"permission_mode"),request,detail,omitted,tool,
-            rawAnswer?[..Math.Min(240,rawAnswer.Length)],marker is "↩" or "…" or "✓"?marker:null,
+            rawAnswer,marker is "↩" or "…" or "✓"?marker:null,
             host.Pid,host.App,Read(input,"effort"),Prompt:prompt);
     }
 

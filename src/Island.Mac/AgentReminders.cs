@@ -16,7 +16,7 @@ internal sealed record AgentNoticeAppearance(AgentNoticeStyle Style = AgentNotic
     bool BelowNotch = false, int MessageLines = 6, int CommandLines = 3, bool Markdown = true,
     bool InlineMetadata = true, bool AlwaysScrollbar = false, bool HoverHold = true, bool OpenSession = true,
     AgentNoticeStack Stack = AgentNoticeStack.Preview, bool AllowOnLeft = false, bool ShowShortcuts = true,
-    int DoneSeconds = 5, int ErrorSeconds = 10, int YourTurnSeconds = 15, int RepeatSeconds = 0);
+    int DoneSeconds = 10, int ErrorSeconds = 10, int YourTurnSeconds = 10, int RepeatSeconds = 0);
 internal sealed record AgentReminderSound(bool Enabled = false, int Volume = 70, string Pack = "",
     bool QuietInForeground = false, bool QuietHours = false, string QuietStart = "22:00", string QuietEnd = "08:00");
 internal sealed record AgentReminderOptions(Dictionary<AgentNoticeKind, AgentReminderRule> Rules,

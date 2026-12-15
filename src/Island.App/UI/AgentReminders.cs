@@ -16,7 +16,7 @@ internal sealed record AgentNoticeAppearance(AgentNoticeStyle Style = AgentNotic
     bool BelowNotch = false, int MessageLines = 6, int CommandLines = 3, bool Markdown = true,
     bool InlineMetadata = true, bool AlwaysScrollbar = false, bool HoverHold = true, bool OpenSession = true,
     AgentNoticeStack Stack = AgentNoticeStack.Preview, bool AllowOnLeft = false, bool ShowShortcuts = true,
-    int DoneSeconds = 5, int ErrorSeconds = 10, int YourTurnSeconds = 15, int RepeatSeconds = 0);
+    int RepeatSeconds = 0);
 internal sealed record AgentReminderSound(bool Enabled = false, int Volume = 70, string Pack = "",
     bool QuietInForeground = false, bool QuietHours = false, string QuietStart = "22:00", string QuietEnd = "08:00");
 internal sealed record AgentReminderOptions(Dictionary<AgentNoticeKind, AgentReminderRule> Rules,
@@ -42,7 +42,7 @@ internal static class AgentReminders
                 [AgentNoticeKind.Approval] = new(Island: old.Approval || old.Attention),
                 [AgentNoticeKind.Question] = new(Island: old.Attention),
                 [AgentNoticeKind.YourTurn] = new(Island: old.Attention)
-            }, new(DoneSeconds: old.Seconds), new(Enabled: old.Sound),
+            }, new(), new(Enabled: old.Sound),
                 QuotaPercent: IslandPreferences.Load().QuotaWarnings ? 80 : 0);
         }
         catch (Exception) { return new(new(), new(), new()); }
@@ -87,17 +87,9 @@ internal static class AgentReminders
     public static IslandEvent Create(AgentNoticeKind kind, string source, string subtitle, string? detail = null,
         IslandAction? open = null, bool preview = false)
     {
-        var appearance = Options.Appearance;
-        int seconds = kind switch
-        {
-            AgentNoticeKind.Done => appearance.DoneSeconds,
-            AgentNoticeKind.Error => appearance.ErrorSeconds,
-            AgentNoticeKind.Question or AgentNoticeKind.YourTurn => appearance.YourTurnSeconds,
-            _ => 5
-        };
         return new(source, IslandEventType.Notification, Title(kind), subtitle,
-            timeout: TimeSpan.FromSeconds(preview ? 5 : seconds > 0 ? Math.Clamp(seconds, 1, 300) : 5),
-            agentNotice: new(kind, detail, !preview && seconds == 0, open, preview));
+            timeout: TimeSpan.FromSeconds(kind == AgentNoticeKind.Approval ? 5 : 10),
+            agentNotice: new(kind, detail, false, open, preview));
     }
 
     public static void PublishBatch(IEnumerable<IslandEvent> batch, Func<IslandEvent, bool> publish)

@@ -70,8 +70,8 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                 {
                     return item;
                 }
-                return new CachedResult(account, await LoadStatusAsync(account, now, cancellationToken),
-                    now.AddSeconds(account.Service == QuotaService.WorkBuddy ? 30 : 300));
+                var status = await LoadStatusAsync(account, now, cancellationToken);
+                return new CachedResult(account, status, NextRefresh(account.Service, status, now));
             }).ToArray();
             var results = await Task.WhenAll(pending);
             foreach (var result in results)
@@ -211,7 +211,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
     }
 
     internal static void AddWindow(JsonElement limits, string property, string label, string usageKey, string resetKey,
-        DateTimeOffset now, List<QuotaMetric> windows, string? key = null)
+        DateTimeOffset now, List<QuotaMetric> windows, string? key = null, bool keepExpiredReset = false)
     {
         if (!TryProperty(limits, property, out var window) || window.ValueKind != JsonValueKind.Object)
         {
@@ -224,7 +224,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
             reset = DateTimeOffset.FromUnixTimeSeconds(seconds);
             if (reset <= now)
             {
-                windows.Add(new QuotaMetric(key ?? property, label, null, null));
+                windows.Add(new QuotaMetric(key ?? property, label, null, keepExpiredReset ? reset : null));
                 return;
             }
         }
@@ -235,6 +235,20 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
             used = percent;
         }
         windows.Add(new QuotaMetric(key ?? property, label, used, reset));
+    }
+
+    internal static DateTimeOffset NextRefresh(QuotaService service, QuotaAccountStatus status, DateTimeOffset now)
+    {
+        var next = now.AddSeconds(service == QuotaService.WorkBuddy ? 30 : 300);
+        if (service != QuotaService.Codex) return next;
+
+        foreach (var metric in status.Metrics ?? [])
+        {
+            if (metric.Reset is not { } reset) continue;
+            var check = reset > now ? reset : now.AddMinutes(1);
+            if (check < next) next = check;
+        }
+        return next;
     }
 
     internal static bool TryProperty(JsonElement element, string property, out JsonElement result)

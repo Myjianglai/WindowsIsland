@@ -9,11 +9,15 @@ using Island.Core.Work;
 
 namespace Island.App.Persistence;
 
+internal sealed record TodoSubtask(Guid Id, string Title, bool Done = false);
+
 internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder, int Weekly,
     DateTimeOffset? CompletedAt = null, DateTimeOffset? RemindedAt = null, string? Url = null,
     DateTimeOffset? StartedAt = null, DateTimeOffset? EndedAt = null, DateOnly? PlannedDay = null,
     string? Priority = null, string? Color = null,
-    WorkSession[]? WorkSessions = null, DateTimeOffset? LastObservedAt = null)
+    WorkSession[]? WorkSessions = null, DateTimeOffset? LastObservedAt = null, DateOnly? CarriedFrom = null,
+    string? Project = null, bool Archived = false, DateOnly? Deadline = null,
+    string? Note = null, TodoSubtask[]? Subtasks = null)
 {
     public WorkSession[] Sessions => WorkSessions ?? (StartedAt is { } start
         ? [new WorkSession(start, EndedAt)] : []);
@@ -41,14 +45,36 @@ internal sealed record TodoItem(Guid Id, string Title, DateTimeOffset? Reminder,
 
     public bool VisibleToday(DateTimeOffset now) => Weekly == 0 || (Weekly & (1 << (int)now.LocalDateTime.DayOfWeek)) != 0;
 
+    public bool DeadlinePassed(DateOnly day) => Deadline is { } date && date < day;
+
     public DateOnly ScheduledDay(DateOnly today) =>
         PlannedDay ?? (Reminder is { } reminder ? DateOnly.FromDateTime(reminder.LocalDateTime) : today);
 
     public TodoItem CarryTo(DateOnly today) =>
-        Weekly == 0 && CompletedAt is null && ScheduledDay(today) < today ? this with { PlannedDay = today } : this;
+        Weekly == 0 && CompletedAt is null && ScheduledDay(today) < today
+            ? this with { PlannedDay = today, CarriedFrom = CarriedFrom ?? ScheduledDay(today) } : this;
+
+    public DateOnly? NextPlannedDay(DateOnly today)
+    {
+        if (Weekly == 0)
+        {
+            var scheduled = ScheduledDay(today);
+            return !Archived && CompletedAt is null && scheduled > today ? scheduled : null;
+        }
+        if (Reminder is not { } reminder || today == DateOnly.MaxValue) return null;
+        var first = DateOnly.FromDateTime(reminder.LocalDateTime);
+        var day = first > today ? first : today.AddDays(1);
+        for (int offset = 0; offset < 7 && day.DayNumber + offset <= DateOnly.MaxValue.DayNumber; offset++)
+        {
+            var candidate = day.AddDays(offset);
+            if ((Weekly & (1 << (int)candidate.DayOfWeek)) != 0) return candidate;
+        }
+        return null;
+    }
 
     public bool AppearsOn(DateOnly day, DateOnly today, bool carry)
     {
+        if (Archived) return false;
         if (Weekly == 0)
             return (carry ? CarryTo(today) : this).ScheduledDay(today) == day;
 

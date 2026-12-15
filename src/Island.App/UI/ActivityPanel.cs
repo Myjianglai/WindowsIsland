@@ -46,6 +46,8 @@ internal sealed partial class ActivityPanel
     private (string Source, string Id)? _failedSession;
     private readonly Dictionary<string, ImageSource> _hostIcons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, string> _codexTitles = new();
+    private static readonly string CodexHome = Environment.GetEnvironmentVariable("CODEX_HOME") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
     private DateTime _codexIndexWriteTime;
     private static (string, string) SessionKey(AgentActivity item) => (item.Source,
         string.IsNullOrWhiteSpace(item.WindowKey) ? item.Id : item.WindowKey);
@@ -80,7 +82,8 @@ internal sealed partial class ActivityPanel
     private DateTimeOffset _lastHeartbeat;
     private DateTimeOffset _lastModelRefresh;
     private DateTimeOffset _lastWorkBuddyPoll;
-    private Task<AgentActivity[]?>? _workBuddyPoll;
+    private Task<(bool Running, AgentActivity[] Sessions)>? _workBuddyPoll;
+    private bool _workBuddyRunning;
     private bool _showArchived;
     public static ActivityOptions Options { get; private set; } = Load();
     public static event Action? SettingsChanged;
@@ -114,6 +117,8 @@ internal sealed partial class ActivityPanel
                         first ? IslandTheme.Account(account.Color) : IslandTheme.Muted);
                     first = false;
                     label.ToolTip = $"{metric.Label} · {QuotaDisplay.Describe(percent, preferences.ShowRemaining)}";
+                    if (account.Service == "Codex")
+                        label.ToolTip += $" · {QuotaDisplay.ResetDate(metric.Reset, preferences.Use24HourClock)}";
                     label.Margin = new Thickness(3, 0, 2, 0);
                     label.VerticalAlignment = VerticalAlignment.Center;
                     row.Children.Add(label);
@@ -123,7 +128,7 @@ internal sealed partial class ActivityPanel
         }
     }
     public Grid Messages { get; } = new();
-    public AgentActivity[] Running => _sessions.Values.Where(x => Visible(x) && !x.Archived && x.State is "运行中" or "待确认")
+    public AgentActivity[] Running => _sessions.Values.Where(x => Visible(x) && IsRunningAgent(x))
         .OrderByDescending(x => x.Time).ToArray();
     public AgentActivity[] CompactRunning => _sessions.Values.Where(Visible)
         .GroupBy(item => (item.Source, item.Id))
@@ -131,8 +136,12 @@ internal sealed partial class ActivityPanel
         .Where(IsActiveInCompact)
         .OrderByDescending(item => item.Time).ToArray();
 
-    private static bool IsActiveInCompact(AgentActivity item) =>
-        !item.Archived && (item.State == "待确认" || item.State == "运行中" && item.ReplyMarker != "…" &&
+    private bool IsRunningAgent(AgentActivity item) =>
+        !item.Archived && (item.State == "待确认" || item.State == "运行中" &&
+            (item.Source != "Codex" || item.ReplyMarker == "…" || _verifiedCodexSessions.Contains(item.Id)));
+
+    private bool IsActiveInCompact(AgentActivity item) =>
+        IsRunningAgent(item) && (item.State == "待确认" || item.ReplyMarker != "…" &&
             (item.HookEvent != "UserPromptSubmit" || AgentReminders.Options.Started != AgentStartedNotice.Off));
 
     public ActivityPanel()
@@ -219,9 +228,7 @@ internal sealed partial class ActivityPanel
 
     private bool RefreshCodexTitles()
     {
-        string home = Environment.GetEnvironmentVariable("CODEX_HOME") ??
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
-        string path = Path.Combine(home, "session_index.jsonl");
+        string path = Path.Combine(CodexHome, "session_index.jsonl");
         try
         {
             DateTime changed = File.GetLastWriteTimeUtc(path);
@@ -307,13 +314,7 @@ internal sealed partial class ActivityPanel
                     continue;
                 }
                 bool turnCompleted = activity.State == "已完成";
-                if (Options.ReplyMarkers && turnCompleted)
-                    activity = activity with { State = activity.ReplyMarker switch
-                    {
-                        "↩" => "等你回复",
-                        "…" => "运行中",
-                        _ => activity.State
-                    } };
+                if (turnCompleted) activity = ApplyReplyMarker(activity);
                 var key = SessionKey(activity);
                 var existingKey = key;
                 bool isOlder = false;
@@ -331,7 +332,7 @@ internal sealed partial class ActivityPanel
                     activity = activity with { Model = Prefer(activity.Model, previous.Model), Prompt = Prefer(activity.Prompt, previous.Prompt),
                         Workspace = Prefer(activity.Workspace, previous.Workspace),
                         HostPath = Prefer(activity.HostPath, previous.HostPath),
-                        TranscriptPath = Prefer(activity.TranscriptPath, previous.TranscriptPath),
+                        TranscriptPath = activity.Id == previous.Id ? Prefer(activity.TranscriptPath, previous.TranscriptPath) : activity.TranscriptPath,
                         Effort = Prefer(activity.Effort, previous.Effort), Permission = Prefer(activity.Permission, previous.Permission),
                         HostPid = activity.HostPid != 0 ? activity.HostPid : previous.HostPid,
                         Answer = !string.IsNullOrWhiteSpace(activity.Answer) || activity.State == "运行中" ? activity.Answer : previous.Answer,
@@ -365,6 +366,8 @@ internal sealed partial class ActivityPanel
                 if (announce) NotifyAgentEvent(QueueReminder, activity, previous, restoringCompact);
                 Render();
             }
+            RefreshCodexTurnEnds(QueueReminder, restoring, showingCompactAgent);
+            RefreshCodexQuestions(QueueReminder);
             CheckReminderTimers(QueueReminder);
             RefreshClaudeModels();
         }
@@ -385,8 +388,11 @@ internal sealed partial class ActivityPanel
             _workBuddyPoll = null;
             if (finished.IsFaulted)
                 Trace.TraceWarning("WorkBuddy session detection failed ({0}).", finished.Exception?.GetBaseException().GetType().Name);
-            if (finished.IsCompletedSuccessfully && finished.Result is { } sessions)
+            if (finished.IsCompletedSuccessfully)
             {
+                var (running, sessions) = finished.Result;
+                changed = _workBuddyRunning != running;
+                _workBuddyRunning = running;
                 var seen = sessions.Select(SessionKey).ToHashSet();
                 foreach (var session in sessions)
                 {
@@ -732,6 +738,14 @@ internal sealed partial class ActivityPanel
             Sessions.Children.Add(archive);
         }
         else _showArchived = false;
+        if (!_showArchived && Options.Enabled && Options.WorkBuddy && _workBuddyRunning &&
+            !visible.Any(item => item.Source == "WorkBuddy" && !item.Archived))
+        {
+            var status = ExpandedTabs.Label("WorkBuddy 已打开", 14, IslandTheme.Muted);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            rows.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, MinHeight = 34,
+                Margin = new Thickness(7, 0, 4, 0), Children = { SourceIcon("WorkBuddy"), status } });
+        }
         foreach (var item in visible.Where(x => x.Archived == _showArchived).OrderByDescending(x => x.Time))
         {
             var row = new DockPanel { MinHeight = 34 };
@@ -757,7 +771,11 @@ internal sealed partial class ActivityPanel
             }
             if (!string.IsNullOrWhiteSpace(item.Prompt)) tooltip.Add($"你 · {item.Prompt}");
             if (!string.IsNullOrWhiteSpace(item.Tool)) tooltip.Add($"工具 · {item.Tool}");
-            if (!string.IsNullOrWhiteSpace(item.Answer)) tooltip.Add($"Agent · {item.Answer}");
+            if (!string.IsNullOrWhiteSpace(item.Answer))
+            {
+                string answer = item.Answer.ReplaceLineEndings(" ");
+                tooltip.Add($"Agent · {(answer.Length > 240 ? answer[..240] + "…" : answer)}");
+            }
             var timestamp = ExpandedTabs.Label(age, 11, IslandTheme.Muted);
             timestamp.Margin = new Thickness(7, 0, 6, 0);
             timestamp.ToolTip = item.Time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
@@ -872,7 +890,7 @@ internal sealed partial class ActivityPanel
             var empty = ExpandedTabs.Label("最近 2 小时没有 Agent 会话", 14);
             empty.FontWeight = FontWeights.SemiBold;
             empty.TextAlignment = TextAlignment.Center;
-            var help = ExpandedTabs.Label("在 Codex、Claude Code 或 Qwen Code 中开始对话后，会话会显示在这里", 12, IslandTheme.Muted);
+            var help = ExpandedTabs.Label("在 Codex、Claude Code、Qwen Code 或 WorkBuddy 中开始对话后，会话会显示在这里", 12, IslandTheme.Muted);
             help.TextAlignment = TextAlignment.Center;
             help.TextWrapping = TextWrapping.Wrap;
             help.Margin = new Thickness(0, 5, 0, 0);

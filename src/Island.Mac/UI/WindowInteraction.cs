@@ -31,7 +31,24 @@ internal sealed partial class IslandWindow
 
     private void ConfigureWindowInteraction()
     {
-        PointerEntered+=(_,_)=>{if(!_expanded&&_movePointer is null)_hoverExpand.Start();};
+        PointerPressed += (_, e) =>
+        {
+            if (_prefs.RightClickSettings && e.GetCurrentPoint(this).Properties.IsRightButtonPressed && IsWindowBackground(e.Source))
+            { OpenSettings(); e.Handled = true; }
+        };
+        PointerWheelChanged += (_, e) =>
+        {
+            if (!_prefs.WheelPages || _navButtons.Count == 0 || e.Delta.Y == 0 || _expanded && !_navigation.IsPointerOver) return;
+            Expand();
+            var pages = _navButtons.Keys.ToList();
+            SelectPage(pages[(pages.IndexOf(_page) + pages.Count - Math.Sign(e.Delta.Y)) % pages.Count]);
+            e.Handled = true;
+        };
+        PointerEntered+=(_,_)=>{if (!_expanded && _movePointer is null && _prefs.HoverSeconds > 0)
+        {
+            _hoverExpand.Interval = TimeSpan.FromSeconds(_prefs.HoverSeconds);
+            _hoverExpand.Start();
+        }};
         PointerExited+=(_,_)=>_hoverExpand.Stop();
         _hoverExpand.Tick+=(_,_)=>
         {
@@ -42,7 +59,7 @@ internal sealed partial class IslandWindow
         AddHandler(PointerMovedEvent,OnIslandPointerMoved,RoutingStrategies.Bubble);
         AddHandler(PointerReleasedEvent,OnIslandPointerReleased,RoutingStrategies.Bubble);
         PointerCaptureLost+=(_,_)=>FinishWindowMove();
-        Deactivated+=(_,_)=>{if(_expanded)_focusCollapse.Start();};
+        Deactivated+=(_,_)=>{if(_expanded && _prefs.CollapseOnBlur)_focusCollapse.Start();};
         Activated+=(_,_)=>_focusCollapse.Stop();
         _focusCollapse.Tick+=(_,_)=>
         {

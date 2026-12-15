@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -33,6 +34,7 @@ internal sealed class ClipboardHistoryView : DockPanel
     private int _filter;
     private int _selected = -1;
     private bool _choosing;
+    private bool _dense;
     public bool IsChoosing => _choosing;
     public Func<Task<bool>>? AfterChoose { get; init; }
     public bool IsEditing { get; private set; }
@@ -41,7 +43,7 @@ internal sealed class ClipboardHistoryView : DockPanel
     public ClipboardHistoryView(bool limitVisibleRows = false)
     {
         _limitVisibleRows = limitVisibleRows;
-        string[] filtersForView = limitVisibleRows ? ["全部", "收藏", "图片", "文件", "文字"] : ["全部", "收藏", "图片", "文件"];
+        string[] filtersForView = ["全部", "收藏", "图片", "文件", "文字"];
         _filters = filtersForView.Select(ExpandedTabs.MakeButton).ToArray();
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var more = IconButton("ellipsis", "剪贴板操作");
@@ -54,6 +56,22 @@ internal sealed class ClipboardHistoryView : DockPanel
         header.Children.Add(more);
         if (!limitVisibleRows)
         {
+            var display = ExpandedTabs.MakeFlatButton("显示  ▾");
+            display.SetResourceReference(StyleProperty, "IslandPillButton");
+            display.FontSize = 12;
+            var displayMenu = ActivityPanel.ReaderMenu(display);
+            void Density(string title, bool dense)
+            {
+                var choice = new MenuItem { Header = title, IsCheckable = true };
+                displayMenu.Opened += (_, _) => choice.IsChecked = _dense == dense;
+                choice.Click += (_, _) => { _dense = dense; Render(); };
+                displayMenu.Items.Add(choice);
+            }
+            Density("舒展列表", false);
+            Density("紧凑列表", true);
+            display.Click += (_, _) => displayMenu.IsOpen = true;
+            SetDock(display, Dock.Right);
+            header.Children.Add(display);
             _count.VerticalAlignment = VerticalAlignment.Center;
             _count.Margin = new Thickness(0, 0, 8, 0);
             SetDock(_count, Dock.Right);
@@ -64,6 +82,7 @@ internal sealed class ClipboardHistoryView : DockPanel
         {
             int index = i;
             var button = _filters[i];
+            button.SetResourceReference(StyleProperty, "IslandPillButton");
             button.FontSize = 13;
             button.Margin = new Thickness(0, 0, 4, 3);
             button.Padding = new Thickness(8, 4, 8, 4);
@@ -74,7 +93,7 @@ internal sealed class ClipboardHistoryView : DockPanel
         SetDock(header, Dock.Top);
         if (!limitVisibleRows) Children.Add(header);
 
-        var placeholder = ExpandedTabs.Label("搜索剪贴内容", 14, IslandTheme.Muted);
+        var placeholder = ExpandedTabs.Label("搜索内容", 13, IslandTheme.Muted);
         placeholder.VerticalAlignment = VerticalAlignment.Center;
         placeholder.IsHitTestVisible = false;
         AutomationProperties.SetName(_search, "搜索剪贴内容");
@@ -91,14 +110,11 @@ internal sealed class ClipboardHistoryView : DockPanel
         searchBar.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
         SetDock(searchBar, Dock.Top);
         Children.Add(searchBar);
-        if (limitVisibleRows)
-        {
-            searchBar.BorderThickness = new Thickness(1);
-            searchBar.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
-            _search.IsKeyboardFocusedChanged += (_, _) => searchBar.SetResourceReference(Border.BorderBrushProperty,
-                _search.IsKeyboardFocused ? IslandTheme.Accent : IslandTheme.Edge);
-            Children.Add(header);
-        }
+        searchBar.BorderThickness = new Thickness(1);
+        searchBar.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+        _search.IsKeyboardFocusedChanged += (_, _) => searchBar.SetResourceReference(Border.BorderBrushProperty,
+            _search.IsKeyboardFocused ? IslandTheme.Accent : IslandTheme.Edge);
+        if (limitVisibleRows) Children.Add(header);
         _search.TextChanged += (_, _) =>
         {
             placeholder.Visibility = _search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -186,11 +202,11 @@ internal sealed class ClipboardHistoryView : DockPanel
             _pasteHint.Text = ClipboardSettings.Options.AutoPaste ? "Enter 粘贴" : "Enter 复制";
         for (int i = 0; i < _filters.Length; i++)
         {
-            _filters[i].SetResourceReference(BackgroundProperty, i == _filter ? IslandTheme.Tile : IslandTheme.Surface);
+            if (i == _filter) _filters[i].SetResourceReference(BackgroundProperty, IslandTheme.Tile);
+            else _filters[i].Background = Brushes.Transparent;
             _filters[i].SetResourceReference(Control.ForegroundProperty, i == _filter ? IslandTheme.Ink : IslandTheme.Muted);
         }
         var entries = _snapshot?.Entries ?? [];
-        _count.Text = $"共 {entries.Count} 条";
         Guid? selected = _selected >= 0 && _selected < _visible.Count ? _visible[_selected].Id : null;
         _visible.Clear();
         _rows.Children.Clear();
@@ -203,6 +219,7 @@ internal sealed class ClipboardHistoryView : DockPanel
             _visible.Add(item);
             _rows.Children.Add(CreateRow(item));
         }
+        _count.Text = $"{_visible.Count} 条";
         if (_limitVisibleRows && _visible.Count > 0)
             Select(Math.Max(0, _visible.FindIndex(item => item.Id == selected)), scroll: false);
         else
@@ -313,10 +330,14 @@ internal sealed class ClipboardHistoryView : DockPanel
         pin.Click += async (_, _) => await RunAsync(item.TogglePin);
         var duplicate = IconButton("copy", "复制");
         duplicate.Click += async (_, _) => await RunAsync(item.Copy, "已复制");
-        SetDock(pin, Dock.Right);
-        SetDock(duplicate, Dock.Right);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Children = { pin, duplicate } };
+        SetDock(commands, Dock.Right);
 
+        var (headline, kind) = Describe(item);
         FrameworkElement icon = PanelIcons.Page(item.Kind == ClipboardKind.Files ? IslandPage.Shelf : IslandPage.Clipboard);
+        if (kind == "JSON") icon = PanelIcons.JsonBrackets();
+        if (kind == "网址") icon = Glyph("\uE71B", 16);
         icon.Width = icon.Height = 16;
         bool showImage = item.Kind == ClipboardKind.Image || item.IsImageFile;
         if (showImage)
@@ -324,18 +345,25 @@ internal sealed class ClipboardHistoryView : DockPanel
             if (!_thumbnails.TryGetValue(item.Id, out var thumb) && ExpandedTabs.DecodeArtwork(item.Image) is { } image)
                 _thumbnails[item.Id] = thumb = image;
             icon = thumb is null ? Glyph("\uEB9F", 16)
-                : new Image { Source = thumb, Width = _limitVisibleRows ? 32 : 58, Height = _limitVisibleRows ? 32 : 42, Stretch = Stretch.Uniform };
+                : new Image { Source = thumb, Width = 34, Height = 34, Stretch = Stretch.UniformToFill };
         }
-        var badge = new Border { Width = _limitVisibleRows ? 36 : showImage ? 64 : 30,
-            Height = _limitVisibleRows ? 36 : showImage ? 46 : 30, CornerRadius = new CornerRadius(7),
+        var badge = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(8), ClipToBounds = true,
             Child = icon, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
-        badge.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
-        var label = ExpandedTabs.Label(item.Preview, 14);
-        label.FontWeight = FontWeights.SemiBold;
+        badge.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessageCard);
+        bool multiline = !_limitVisibleRows && !_dense && kind == "JSON";
+        var label = ExpandedTabs.Label(headline, kind == "JSON" ? 13 : 14);
+        label.FontWeight = FontWeights.Medium;
+        if (kind == "JSON") label.FontFamily = new FontFamily("Consolas, Microsoft YaHei UI");
+        if (multiline)
+        {
+            label.TextWrapping = TextWrapping.Wrap;
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            label.LineHeight = 18;
+            label.MaxHeight = 36;
+        }
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label } };
-        var kind = item.Kind switch { ClipboardKind.Image => "图片", ClipboardKind.Files => "文件", _ => "文本" };
         var time = item.AddedAt?.ToLocalTime();
-        text.Children.Add(ExpandedTabs.Label(time is { } value ? $"{kind} · {value:MM-dd HH:mm}" : kind, 12, IslandTheme.Muted));
+        if (!_dense) text.Children.Add(ExpandedTabs.Label(time is { } value ? $"{kind} · {value:MM-dd HH:mm}" : kind, 11, IslandTheme.Muted));
 
         var copy = ExpandedTabs.MakeFlatButton("");
         SetDock(badge, Dock.Left);
@@ -345,13 +373,39 @@ internal sealed class ClipboardHistoryView : DockPanel
         copy.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         copy.Click += async (_, _) => await ChooseAsync(item);
         copy.ToolTip = AfterChoose is not null && ClipboardSettings.Options.AutoPaste ? "粘贴到原窗口" : "复制";
-        var row = new Border { Height = (_limitVisibleRows ? PopupRowHeight : RowHeight) - 4,
-            Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(7, 0, 3, 0),
+        var row = new Border { Height = (_limitVisibleRows ? PopupRowHeight : _dense ? 44 : multiline ? 65 : RowHeight) - 4,
+            Margin = new Thickness(0, 0, 4, 4), Padding = new Thickness(7, 0, 3, 0),
             BorderThickness = new Thickness(_limitVisibleRows ? 1 : 0),
-            Child = new DockPanel { Children = { duplicate, pin, copy } } };
+            Child = new DockPanel { Children = { commands, copy } } };
         row.SetResourceReference(StyleProperty, "ClipboardHistoryRow");
         if (_limitVisibleRows) row.PreviewMouseLeftButtonDown += (_, _) => Select(_visible.IndexOf(item), scroll: false);
+        else
+        {
+            commands.Opacity = 0;
+            row.MouseEnter += (_, _) => commands.Opacity = 1;
+            row.MouseLeave += (_, _) => commands.Opacity = 0;
+        }
         return row;
+    }
+
+    internal static (string Headline, string Kind) Describe(ClipboardPreview item)
+    {
+        if (item.Kind == ClipboardKind.Image || item.IsImageFile) return (item.Preview, "图片");
+        if (item.Kind == ClipboardKind.Files) return (item.Preview, "文件");
+        if (item.SearchText is not { } text) return (item.Preview, "文本");
+        ReadOnlySpan<char> trimmed = text.AsSpan().Trim();
+        if (trimmed.Length is > 0 and <= 2048 && Uri.TryCreate(trimmed.ToString(), UriKind.Absolute, out var url) &&
+            url.Scheme is "http" or "https" && !string.IsNullOrWhiteSpace(url.Host))
+        {
+            string path = url.AbsolutePath.Trim('/');
+            return (path.Length == 0 ? url.IdnHost : $"{url.IdnHost} › {path}", "网址");
+        }
+        if (trimmed.Length is > 1 and <= 131072 && trimmed[0] is '{' or '[')
+        {
+            try { using var json = JsonDocument.Parse(text); return (item.Preview, "JSON"); }
+            catch (JsonException) { }
+        }
+        return (item.Preview, "文本");
     }
 
     private static TextBlock Glyph(string glyph, double size)

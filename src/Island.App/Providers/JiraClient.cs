@@ -3,15 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Island.App.Persistence;
+using Island.Core.Providers;
 
 namespace Island.App.Providers;
 
@@ -402,8 +401,7 @@ internal sealed class JiraClient
     private HttpRequestMessage AuthorizedRequest(HttpMethod method, string path)
     {
         var request = new HttpRequestMessage(method, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
-            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_credentials.Username}:{_credentials.Password}")));
+        request.Headers.Authorization = BasicAuthentication.Create(_credentials.Username, _credentials.Password);
         return request;
     }
 

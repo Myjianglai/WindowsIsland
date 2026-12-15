@@ -18,7 +18,19 @@ internal sealed record MacPreferences(string Edge = "顶部", bool Light = false
     bool Clipboard = false, int ClipboardLimit = 30, int Scale = 100, string Shape = "刘海",
     bool CarryTodo = true, bool Pomodoro = false, int PomodoroMinutes = 25,
     string[]? Pages = null, bool Pinned = false, string Skin = "经典黑", bool Use24Hour = true, bool TodoEnabled = true, bool CompactTopmost = true,
-    int CollapseDelay = 210, bool? CompactJiraSettlement = null);
+    int CollapseDelay = 210, bool? CompactJiraSettlement = null,
+    MacAgentHotKeys.Shortcut? JoinKey = null, MacAgentHotKeys.Shortcut? PasteKey = null,
+    bool ClipboardShortcut = true, bool PinFirst = true, int ClearMinutes = 0, bool Shelf = true,
+    bool SeparateClipboard = false, bool AutoPaste = false, bool NearCursor = true, int VisibleClips = 8,
+    int ScreenIndex = -1, int Transparency = 100, string? Accent = null, int HoverSeconds = 2,
+    bool CollapseOnBlur = true, bool PixelShift = false, int LowBattery = 20, bool BatteryAlerts = false,
+    string? StartPage = null, bool RightClickSettings = false, bool WheelPages = false, bool ExpandedTopmost = true,
+    string[]? CompactWidgets = null, bool MultipleRings = false, bool RingInitial = true,
+    string MusicPreview = "当前歌词", bool Cover = false, bool Rhythm = false,
+    bool RemainingQuota = false, bool UseQuotaRing = true, bool WatchExtraQuota = false,
+    string[]? ChatAlerts = null, bool Logitech = false, bool HideFullscreen = false, bool MinimizeMaximized = false, string AvoidApps = "",
+    bool Minimal = false, int CompactWidth = 0, int CompactHeight = 34, string Material = "纯色",
+    bool ShowBluetooth = true, bool ShowControllers = true, bool RecordImages = true, bool SessionOnly = true);
 
 internal sealed partial class IslandWindow : Window
 {
@@ -73,6 +85,7 @@ internal sealed partial class IslandWindow : Window
         DragDrop.SetAllowDrop(_root, true);
         _root.AddHandler(DragDrop.DropEvent, (_, e) =>
         {
+            if (!_prefs.Shelf) return;
             var files = e.DataTransfer.TryGetFiles();
             if (files is null) return;
             AddFiles(files);
@@ -82,6 +95,8 @@ internal sealed partial class IslandWindow : Window
         });
         foreach (var entry in Load<AgentSession[]>("agent-sessions.json") ?? [])
             _sessions[(entry.Source, entry.Id)] = entry;
+        if (_richClipboard && !_prefs.SessionOnly)
+            foreach (var entry in Load<RichEntry[]>("rich-history.json") ?? []) _richHistory.Add((entry.Label,entry.Png,entry.Paths,entry.Rich));
         _clipboard.AddRange(Load<string[]>("clipboard.json") ?? []);
         ConfigureWindowInteraction();
         Opened += (_, _) => { if(!_previewMode)ConfigureAgentShortcuts(); ApplyTheme(); ShowCompact(); if (!_previewMode) { _ = Poll(); _ = RestoreJiraLogin(); } };
@@ -147,6 +162,7 @@ internal sealed partial class IslandWindow : Window
     {
         if (_dragging) return;
         var screen = _placement is {} placed ? Screens.ScreenFromPoint(new PixelPoint(placed.CenterX,placed.Top)) ?? Screens.Primary : Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (_prefs.ScreenIndex >= 0 && _prefs.ScreenIndex < Screens.All.Count) screen = Screens.All[_prefs.ScreenIndex];
         if (screen is null) { Width = width * _prefs.Scale / 100d; Height = height * _prefs.Scale / 100d; return; }
         var area = screen.WorkingArea;
         var factor = _prefs.Scale / 100d;
@@ -168,6 +184,8 @@ internal sealed partial class IslandWindow : Window
             "底部" => new PixelPoint(area.X + (area.Width - w) / 2, area.Bottom - h),
             _ => new PixelPoint(area.X + (area.Width - w) / 2, area.Y)
         };
+        if (_prefs.PixelShift && !_expanded)
+            docked = new PixelPoint(Math.Clamp(docked.X + DateTime.Now.Minute % 5 - 2, area.X, Math.Max(area.X, area.Right - w)), docked.Y);
         if(Position!=docked)Position=docked;
     }
 
@@ -187,10 +205,15 @@ internal sealed partial class IslandWindow : Window
         var now = DateTime.Now;
         var state = CompactPresentation(now);
         var agentCaption=AgentCompactCaption();
-        var musicLyric = CurrentNeteaseLyric();
+        var musicLyric = _prefs.CompactWidgets?.Contains("音乐") == true ? null : CurrentNeteaseLyric();
         bool settlement = ShowJiraSettlement && state.Chips.Length > 0;
         string? context = settlement ? agentCaption ?? musicLyric ?? (_prefs.Clock ? CompactClock(now) : null) : null;
         if (!settlement && (agentCaption ?? musicLyric) is { } caption) state = (caption, [], false);
+        if (_compactAlert != null && _alertEnd > DateTimeOffset.Now)
+        {
+            settlement = false;
+            state = (_compactAlert, [], false);
+        }
         _summary.Text = state.Caption;
         ToolTip.SetTip(_summary, _jiraCredentials is null ? "未登录 Jira · 当前时间" :
             $"Jira · {_jiraCredentials.Username} · {now:yyyy-MM}\n" +
@@ -213,15 +236,33 @@ internal sealed partial class IslandWindow : Window
             SetMetricChips(state.Chips, state.Stale, note, context);
             bool useIcons = state.Chips.Length > 0;
             Control content = useIcons ? _metricStrip : _summary;
-            if (_root.Child != content) _root.Child = content;
+            if (_root.Child is StackPanel widgets && ReferenceEquals(widgets, _widgets)) widgets.Children.Clear();
+            if (_prefs.CompactWidgets is { Length: > 0 } && _alertEnd <= DateTimeOffset.Now && agentCaption == null)
+            {
+                if (_root.Child != _widgets) _root.Child = _widgets;
+                ComposeWidgets(content, useIcons);
+                content = _widgets;
+            }
+            else if (_root.Child != content) _root.Child = content;
             var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
             double factor = _prefs.Scale / 100d;
             double available = screen is null ? 1000 * factor : screen.WorkingArea.Width / DesktopScaling - 12;
             double limit = Math.Max(3, Math.Min(1000 * factor, available));
+            content.IsVisible = true;
             content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             double width = Math.Min(limit, Math.Max(useIcons ? 52 : 210 * factor, Math.Ceiling(content.DesiredSize.Width) + 4));
             content.Measure(new Size(width - 2, double.PositiveInfinity));
-            ResizeIsland(width / factor, Math.Max(34, (content.DesiredSize.Height + 8) / factor));
+            if (_prefs.Minimal || _prefs.Shape == "指示条" || _maximizedStrip)
+            {
+                content.IsVisible = false;
+                ResizeIsland(72, 7);
+            }
+            else
+            {
+                content.IsVisible = true;
+                ResizeIsland(_prefs.CompactWidth == 0 ? width / factor : _prefs.CompactWidth,
+                    Math.Max(_prefs.CompactHeight, (content.DesiredSize.Height + 8) / factor));
+            }
         }
     }
 
@@ -230,12 +271,16 @@ internal sealed partial class IslandWindow : Window
         _hoverExpand.Stop();
         if (_expanded) return;
         _expanded = true;
-        Topmost = true;
+        Opacity = 1;
+        IsHitTestVisible = true;
+        Topmost = _prefs.ExpandedTopmost;
         _root.Padding = new Thickness(14, 5, 14, 10);
         _root.CornerRadius = new CornerRadius(23);
+        _widgets.Children.Clear();
         _root.Child = _panel;
         ResizeExpanded();
-        if (_body.Children.Count == 0) SelectPage(_page);
+        if (!_todoEditing && _prefs.StartPage is { } start && _navButtons.ContainsKey(start)) SelectPage(start);
+        else if (_body.Children.Count == 0) SelectPage(_page);
     }
 
     public void Reveal(string? page = null)
@@ -266,14 +311,16 @@ internal sealed partial class IslandWindow : Window
                 _alertEnd = now.AddSeconds(5);
                 if (_expanded) _status.Text = _compactAlert;
             }
+            ExpireClipboard(now);
             if (_prefs.Clipboard && Clipboard is { } clipboard && await clipboard.TryGetTextAsync() is { Length: > 0 } value &&
                 value != _lastClipboard && value.Length <= 16000)
             {
                 _lastClipboard = value;
                 _clipboard.Remove(value);
                 _clipboard.Insert(0, value);
+                _copiedAt[value] = now;
                 if (_clipboard.Count > _prefs.ClipboardLimit) _clipboard.RemoveRange(_prefs.ClipboardLimit, _clipboard.Count - _prefs.ClipboardLimit);
-                LocalDataStore.WriteProtected("clipboard.json", _clipboard);
+                SaveClipboard();
                 if (_expanded && _page == "剪贴板") ShowClipboard();
             }
             if (!_previewMode) await PollRichClipboard();
@@ -295,8 +342,15 @@ internal sealed partial class IslandWindow : Window
         UpdateNavigation();
         switch (page)
         {
+            case "工具": ShowTools(); break;
             case "首页": ShowHome(); break;
-            case "日历": ShowCalendar(); break;
+            case "日历":
+                _calendarView = CalendarStore.Options.DefaultView;
+                _date = DateTime.Today;
+                _calendarMonth = new(_date.Year, _date.Month, 1);
+                ShowCalendar();
+                _ = SyncCalendars();
+                break;
             case "Jira": ShowJiraCreate(); break;
             case "Jira 任务": ShowJiraTasks(); break;
             case "AI 会话": ShowAgents(); break;
@@ -309,6 +363,7 @@ internal sealed partial class IslandWindow : Window
             case "设备": ShowSystem(true); break;
             case "消息": ShowMessages(); break;
             case "小红书":
+                if (OperatingSystem.IsMacOS()) _body.Children.Add(new MacWebPage { Height = 470 });
                 _body.Children.Add(ActionButton("在浏览器打开小红书", async () => await MacServices.Open("https://www.xiaohongshu.com/explore")));
                 break;
             case "设置": ShowSettings(); break;
@@ -318,7 +373,8 @@ internal sealed partial class IslandWindow : Window
     private void SaveTodos(IReadOnlyList<TodoItem> list)
     {
         if (!_todo.Save(list)) { _status.Text = _todo.ReadError ?? "无法保存待办。"; return; }
-        ShowTodo();
+        _todoEditing = false;
+        if (_page == "日历") ShowCalendar(); else ShowTodo();
     }
 
     private void ReplaceTodo(TodoItem item) => SaveTodos(_todo.Items.Select(row => row.Id == item.Id ? item : row).ToArray());
@@ -346,16 +402,6 @@ internal sealed partial class IslandWindow : Window
         SaveTodos(items);
     }
 
-    private void ShowNote()
-    {
-        _todoEditing = true;
-        _body.Children.Clear();
-        string name = $"note-{_date:yyyy-MM-dd}.json";
-        var note = new TextBox { Text = Load<string>(name) ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 220 };
-        note.TextChanged += (_, _) => LocalDataStore.WriteProtected(name, note.Text ?? "");
-        _body.Children.Add(Row(Button("待办", ShowTodo), Button("笔记", ShowNote), Button("日历", ShowCalendar)));
-        _body.Children.Add(note);
-    }
 
     private void EditTodo(TodoItem item)
     {
@@ -371,6 +417,10 @@ internal sealed partial class IslandWindow : Window
         var planned = new CalendarDatePicker { SelectedDate = item.PlannedDay?.ToDateTime(TimeOnly.MinValue) ?? _date };
         var priority = new ComboBox { ItemsSource = new[] { "无优先级", "高优先级", "中优先级", "低优先级" }, SelectedItem = item.Priority ?? "无优先级" };
         var color = new ComboBox { ItemsSource = new[] { "无颜色" }.Concat(TodoColors.Keys).ToArray(), SelectedItem = item.Color ?? "无颜色" };
+        var deadline = new CalendarDatePicker { SelectedDate = item.Deadline?.ToDateTime(TimeOnly.MinValue) };
+        var project = new TextBox { Text = item.Project, Watermark = "临时", Width = 180, MaxLength = 60 };
+        _body.Children.Add(SettingRow("项目", project));
+        _body.Children.Add(SettingRow("截止日", Row(deadline, Flat("清除", () => deadline.SelectedDate = null))));
         _body.Children.Add(SettingRow("计划日期", planned));
         _body.Children.Add(SettingRow("优先级", priority));
         _body.Children.Add(SettingRow("颜色", color));
@@ -392,7 +442,9 @@ internal sealed partial class IslandWindow : Window
             { _status.Text = "请输入有效的 HTTP 或 HTTPS 链接"; return; }
             int weekly = time.HasValue ? days.Select((box, i) => box.IsChecked == true ? 1 << i : 0).Sum() : 0;
             var current = _todo.Items.FirstOrDefault(row => row.Id == item.Id) ?? item;
-            ReplaceTodo(current with { Title = text, Reminder = time, Weekly = weekly, Url = url,
+            ReplaceTodo(current with { Title = text,
+                Deadline = deadline.SelectedDate is { } due ? DateOnly.FromDateTime(due) : null,
+                Project = string.IsNullOrWhiteSpace(project.Text) ? null : project.Text.Trim(), Reminder = time, Weekly = weekly, Url = url,
                 PlannedDay = planned.SelectedDate is { } day ? DateOnly.FromDateTime(day) : null,
                 Priority = priority.SelectedItem as string is "无优先级" ? null : priority.SelectedItem as string,
                 Color = color.SelectedItem as string is "无颜色" ? null : color.SelectedItem as string,

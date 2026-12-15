@@ -14,6 +14,7 @@ namespace Island.Mac;
 internal sealed partial class IslandWindow
 {
     private ChatClientLauncher _chatLauncher = new(MacServices.OpenChat);
+    private bool _batteryWarned;
     private BatteryStatus _batteryStatus = new(null, "未报告电池");
     private TextBlock _cpuValue=Text("—",26),_memoryValue=Text("—",26),_networkValue=Text("—",20),_batteryValue=Text("—",22);
     private readonly StackPanel _processRows=new(){Spacing=4};
@@ -38,6 +39,8 @@ internal sealed partial class IslandWindow
             var card=Card(stack);Grid.SetColumn(card,i*2);sources.Children.Add(card);
         }
         _body.Children.Add(sources);
+        foreach (var (name, bundle) in ChatApps.Where(app => _prefs.ChatAlerts?.Contains(app.Name) == true))
+            _body.Children.Add(SettingRow(name + " · " + _badges.GetValueOrDefault(name, "无角标"), ActionButton("打开", () => OpenChatClient(bundle, name))));
         var heading=new DockPanel();var actions=Row(ActionButton("刷新",CheckMail),Flat("邮箱设置",()=>OpenSettings("消息提醒")));
         DockPanel.SetDock(actions,Dock.Right);heading.Children.Add(actions);heading.Children.Add(Text($"邮箱 · {_messages.Length} 封未读",16));_body.Children.Add(heading);
         if(_mail is null)_body.Children.Add(Card(Empty("尚未连接邮箱","在邮箱设置中配置 IMAP 数据源。")));
@@ -108,6 +111,8 @@ internal sealed partial class IslandWindow
             if(cpu is not null)_cpuValue.Text=$"{double.Parse(cpu.Groups[1].Value,CultureInfo.InvariantCulture)+double.Parse(cpu.Groups[2].Value,CultureInfo.InvariantCulture):0.0}%";
             _batteryStatus=BatteryStatus.Parse(values[2]);
             _batteryValue.Text=_batteryStatus.Summary;
+            CheckBattery(_batteryStatus);
+
             long incoming=0,outgoing=0;var rows=values[1].Split('\n');var header=Regex.Split(rows[0].Trim(),@"\s+");int input=Array.IndexOf(header,"Ibytes"),output=Array.IndexOf(header,"Obytes");
             var interfaces=new HashSet<string>();
             foreach(var line in rows.Skip(1))
@@ -162,9 +167,12 @@ internal sealed partial class IslandWindow
                     else Find(property.Value);
                 }
             }
-            Find(document.RootElement);
-            foreach (var controller in MacControllerBatteries.Read())
+            if (_prefs.ShowBluetooth) Find(document.RootElement);
+            if (_prefs.ShowControllers) foreach (var controller in MacControllerBatteries.Read())
                 _deviceRows.Children.Add(Card(SettingRow(controller.Name + " · 手柄", Text(controller.Level)), outline: true));
+            if (_prefs.Logitech)
+                foreach (var device in await Task.Run(MacLogitech.ReadAsync))
+                    _deviceRows.Children.Add(Card(SettingRow(device.Name + " · " + device.Connection, Text(device.Level)), outline: true));
             if(_deviceRows.Children.Count==1)_deviceRows.Children.Add(Muted("系统没有报告可读取电量的蓝牙设备。"));
         }
         catch(Exception ex){_status.Text=FriendlyError(ex);}
@@ -173,11 +181,32 @@ internal sealed partial class IslandWindow
     private void ShowQuota()
     {
         _body.Children.Clear();PageHeading("AI 额度","复用本机已登录的官方工具查询");
-        var codex=Text("尚未查询",15);var progress=new ProgressBar{Minimum=0,Maximum=100,Height=5};
-        _body.Children.Add(Card(new StackPanel{Spacing=10,Children={Text("Codex",17),codex,progress,ActionButton("刷新额度",async()=>
+        var codex = Text("尚未查询", 15);
+        var charts = new StackPanel { Spacing = 6 };
+        string Describe(MacQuotaSlot slot)
         {
-            codex.Text="正在查询…";try{var snapshot=await MacServices.ReadCodexQuotaSnapshot();var value=snapshot.Caption;_watchCodexQuota=true;LocalDataStore.WriteProtected("agent-quota-watch.json",true);ObserveAgentQuota("Codex",snapshot.Slots);codex.Text=value;var match=Regex.Match(value,@"已用 ([\d.]+)%");if(match.Success)progress.Value=double.Parse(match.Groups[1].Value,CultureInfo.InvariantCulture);}catch{codex.Text="查询失败，可重试";throw;}
-        })}}));
+            string reset = slot.Reset is > 0 and <= 253402300799 ? $" · {DateTimeOffset.FromUnixTimeSeconds(slot.Reset.Value).ToLocalTime():MM-dd HH:mm} 重置" : "";
+            return (_prefs.RemainingQuota ? $"剩余 {100 - slot.Used:0.#}%" : $"已用 {slot.Used:0.#}%") + reset;
+        }
+        _body.Children.Add(Card(new StackPanel { Spacing = 10, Children = { Text("Codex", 17), codex, charts, ActionButton("刷新额度", async () =>
+        {
+            codex.Text = "正在查询…";
+            try
+            {
+                var snapshot = await MacServices.ReadCodexQuotaSnapshot();
+                _watchCodexQuota = true;
+                LocalDataStore.WriteProtected("agent-quota-watch.json", true);
+                ObserveAgentQuota("Codex", snapshot.Slots);
+                charts.Children.Clear();
+                codex.Text = snapshot.Slots.Length == 0 ? snapshot.Caption : "已更新";
+                foreach (var slot in snapshot.Slots)
+                {
+                    charts.Children.Add(Text(Describe(slot)));
+                    charts.Children.Add(QuotaRing(slot.Used));
+                }
+            }
+            catch { codex.Text = "查询失败，可重试"; throw; }
+        }) } }));
         var path=new TextBox{Text=_claudeQuotaFile,Watermark="Claude Code 官方状态栏 JSON 路径"};var claude=Text("尚未读取",15);
         _body.Children.Add(Card(new StackPanel{Spacing=9,Children={Text("Claude Code",17),path,claude,ActionButton("读取额度",async()=>
         {
@@ -186,8 +215,9 @@ internal sealed partial class IslandWindow
             var values=new List<string>();foreach(var(key,label)in new[]{("five_hour","5 小时"),("seven_day","7 天")})
                 if(limits.TryGetProperty(key,out var slot)&&slot.ValueKind==JsonValueKind.Object&&slot.TryGetProperty("used_percentage",out var value)&&value.TryGetDouble(out var used))
                 {
-                    values.Add($"{label}已用 {used:0.#}%");
+
                     long? reset=slot.TryGetProperty("resets_at",out var resetAt)&&DateTimeOffset.TryParse(resetAt.ToString(),out var resetTime)?resetTime.ToUnixTimeSeconds():null;
+                    values.Add(label + " · " + Describe(new(key, used, reset)));
                     ObserveAgentQuota("Claude",[new(key,used,reset)]);
                 }
             claude.Text=values.Count>0?string.Join(" · ",values):"未找到可用额度";_claudeQuotaFile=path.Text!.Trim();LocalDataStore.WriteProtected("claude-quota-path.json",_claudeQuotaFile);

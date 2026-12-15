@@ -117,11 +117,13 @@ internal static class CodexQuotaClient
             {
                 string period = minutes % 1440 == 0 ? $"{minutes / 1440} 天"
                     : minutes % 60 == 0 ? $"{minutes / 60} 小时" : $"{minutes} 分钟";
-                AddWindow(bucket, key, $"{label} {period}", "usedPercent", "resetsAt", now, windows, $"{bucketId}/{key}");
+                AddWindow(bucket, key, $"{label} {period}", "usedPercent", "resetsAt", now, windows, $"{bucketId}/{key}",
+                    keepExpiredReset: true);
             }
             else
             {
-                AddWindow(bucket, key, $"{label} {fallback}", "usedPercent", "resetsAt", now, windows, $"{bucketId}/{key}");
+                AddWindow(bucket, key, $"{label} {fallback}", "usedPercent", "resetsAt", now, windows, $"{bucketId}/{key}",
+                    keepExpiredReset: true);
             }
         }
     }

@@ -3,7 +3,7 @@ using Avalonia.Threading;
 
 namespace Island.Mac;
 
-// Carbon registers only the three approval shortcuts, without observing general keyboard input.
+// Register individual shortcuts without monitoring general keyboard input.
 internal sealed class MacAgentHotKeys : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]private struct EventType { public uint Class,Kind; }
@@ -12,13 +12,23 @@ internal sealed class MacAgentHotKeys : IDisposable
     private readonly Handler _handler;
     private readonly List<IntPtr> _keys=[];
     private IntPtr _eventHandler;
-    public bool Registered=>_keys.Count-(ClipboardRegistered?1:0)==3;
+    public bool Registered => _keys.Count - (ClipboardRegistered ? 1 : 0) - (MeetingRegistered ? 1 : 0) == 3;
+    public bool MeetingRegistered { get; private set; }
+    internal sealed record Shortcut(string Key, uint Modifiers)
+    {
+        private const string Keys = "ASDFHGZXCV BQWERYT123465=97-80]OU[IP LJ'K;\\,/NM.";
+        public uint Code => (uint)Keys.IndexOf(Key, StringComparison.Ordinal);
+        public override string ToString() => ((Modifiers & 4096) != 0 ? "⌃" : "") + ((Modifiers & 2048) != 0 ? "⌥" : "") +
+            ((Modifiers & 512) != 0 ? "⇧" : "") + ((Modifiers & 256) != 0 ? "⌘" : "") + Key;
+    }
     public bool ClipboardRegistered { get; private set; }
-    public MacAgentHotKeys(Action<string> decision, bool approvals = true, Action? clipboard = null)
+    public MacAgentHotKeys(Action<string> decision, bool approvals = true, Action? clipboard = null,
+        Shortcut? paste = null, Action? meeting = null, Shortcut? join = null)
     {
         _handler=(_,evt,_) =>
         {
             if(GetEventParameter(evt,0x2D2D2D2D,0x686B6964,IntPtr.Zero,8,IntPtr.Zero,out var id)!=0||id.Signature!=0x49534C44)return -9874;
+            if (id.Id == 5 && meeting != null) { Dispatcher.UIThread.Post(meeting); return 0; }
             if (id.Id == 4 && clipboard is not null) { Dispatcher.UIThread.Post(clipboard); return 0; }
             var value=id.Id switch{1=>"allow",2=>"deny",3=>"terminal",_=>null};
             if(value is null)return -9874;
@@ -30,7 +40,13 @@ internal sealed class MacAgentHotKeys : IDisposable
         var codes=new uint[]{16,45,17};
         for(uint i=0;approvals&&i<3;i++)
             if(RegisterEventHotKey(codes[i],4096|2048,new(){Signature=0x49534C44,Id=i+1},GetApplicationEventTarget(),0,out var key)==0)_keys.Add(key);
-        if (clipboard is not null && RegisterEventHotKey(9, 4096 | 2048, new(){Signature=0x49534C44,Id=4},
+        if (meeting != null && join != null && RegisterEventHotKey(join.Code, join.Modifiers,
+            new(){Signature=0x49534C44,Id=5}, GetApplicationEventTarget(), 0, out var meetingKey) == 0)
+        {
+            MeetingRegistered = true;
+            _keys.Add(meetingKey);
+        }
+        if (clipboard is not null && RegisterEventHotKey(paste?.Code ?? 9, paste?.Modifiers ?? (4096 | 2048), new(){Signature=0x49534C44,Id=4},
             GetApplicationEventTarget(), 0, out var clipboardKey) == 0)
         {
             _keys.Add(clipboardKey);

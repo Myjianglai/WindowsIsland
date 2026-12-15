@@ -58,13 +58,13 @@ internal sealed partial class IslandWindow
                                 ? (await MacServices.ReadCodexQuotaSnapshot(profile.Path)).Slots
                                 : await ReadClaudeProfile(profile.Path);
                             status.Text = slots.Length == 0 ? "未返回额度数据" : "已更新";
-                            foreach (var old in box.Children.OfType<Grid>().ToArray()) box.Children.Remove(old);
+                            foreach (var old in box.Children.Where(child => child is Grid or ProgressBar).ToArray()) box.Children.Remove(old);
                             foreach (var old in box.Children.OfType<TextBlock>().Skip(2).ToArray()) box.Children.Remove(old);
                             foreach (var slot in slots)
                             {
                                 string reset = slot.Reset is long stamp && stamp is > 0 and <= 253402300799
                                     ? $" · {DateTimeOffset.FromUnixTimeSeconds(stamp).ToLocalTime():MM-dd HH:mm} 重置" : "";
-                                box.Children.Add(Text($"{slot.Key} · 已用 {slot.Used:0.#}%{reset}", 12));
+                                box.Children.Add(Text($"{slot.Key} · {(_prefs.RemainingQuota ? "剩余" : "已用")} {(_prefs.RemainingQuota ? 100 - slot.Used : slot.Used):0.#}%{reset}", 12));
                                 box.Children.Add(QuotaRing(slot.Used));
                             }
                         }

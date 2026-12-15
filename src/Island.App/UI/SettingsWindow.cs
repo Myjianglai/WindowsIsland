@@ -356,6 +356,7 @@ internal sealed class SettingsWindow : Window
         };
         PreviewKeyDown += (_, e) =>
         {
+            if (Keyboard.FocusedElement is Button { Name: "MeetingShortcutRecorder", Tag: true }) return;
             if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); e.Handled = true; }
             else if (e.Key == Key.Escape && search.IsKeyboardFocusWithin) { search.Clear(); e.Handled = true; }
             else if (e.Key == Key.Enter && search.IsKeyboardFocusWithin &&

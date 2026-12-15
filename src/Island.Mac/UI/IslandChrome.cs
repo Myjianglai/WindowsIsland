@@ -29,6 +29,7 @@ internal sealed partial class IslandWindow
         new("Jira", "M3,8 L9,2 L15,8 L9,14 Z M5,13 L9,17 L13,13", "创建任务"),
         new("Jira 任务", "M4,3 H15 V16 H4 Z M7,7 H12 M7,10 H12 M7,13 H12", "查询、待办与月工时"),
         new("消息", "M3,13 L5,10 V7 A4,4 0 0 1 13,7 V10 L15,13 Z M7,15 Q9,18 11,15", "消息来源与未读邮件"),
+        new("工具", "M3,14 L10,7 A4,4 0 0 1 15,2 L12,5 L14,7 L17,4 A4,4 0 0 1 11,10 L5,16 Z", "Basic 认证与 JSON 格式化"),
         new("小红书", "M3,3 H15 V16 H3 Z M6,6 H12 M6,9 H12 M6,12 H10", "打开官方网页")
     ];
     private readonly Dictionary<string, Button> _navButtons = [];
@@ -127,8 +128,9 @@ internal sealed partial class IslandWindow
         _navigation.Children.Clear(); _navButtons.Clear();
         foreach (var name in _prefs.Pages ?? Modules.Where(module => module.Name != "小红书").Select(module => module.Name).ToArray())
         {
+            if (name == "文件" && !_prefs.Shelf) continue;
             var module = Modules.FirstOrDefault(module => module.Name == name); if (module is null || module.Name == "待办" && !_prefs.TodoEnabled) continue;
-            var button = Button("", () => { if (_page != module.Name) SelectPage(module.Name); }); button.Classes.Add("nav");
+            var button = Button("", () => { if (module.Name == "剪贴板") OpenClipboardHistory(); else if (_page != module.Name) SelectPage(module.Name); }); button.Classes.Add("nav");
             if(module.Name=="首页")button.Width=44;
             button.Content = module.Name=="首页"?(Control)Text("首页",11):LibraryIcon(ModuleIcon(module.Name)); ToolTip.SetTip(button, module.Name);
             Avalonia.Automation.AutomationProperties.SetName(button, module.Name);
@@ -144,7 +146,9 @@ internal sealed partial class IslandWindow
         if (_expanded) ResizeExpanded();
     }
 
-    private void ResizeExpanded() => ResizeIsland(_page is "Jira" or "Jira 任务" ? 1000 : _page == "日历" ? 900 : _page == "AI 会话" ? 820 : _page=="首页"?1000:720,
+    private const double ExpandedPageWidth = 1000;
+
+    private void ResizeExpanded() => ResizeIsland(ExpandedPageWidth,
         _page is "Jira" or "Jira 任务" or "日历" or "AI 会话" ? 620 : _page == "音乐" ? 520 : 460);
 
     private void ApplyIslandPalette()
@@ -153,6 +157,11 @@ internal sealed partial class IslandWindow
         string[] colors = _prefs.Skin == "奶油" ? ["#30241B", "#68594C", "#FFFAEF", "#DED0BB", "#F3E9D7", "#825329", "#A33D32"]
             : light ? ["#192732", "#465966", "#F1F5FA", "#C5D3DF", "#DDE8F1", "#245B89", "#A33D32"]
             : ["#F3F4F6", "#A5A8B1", "#111217", "#31323C", "#22242E", "#B5BEFF", "#FF9C91"];
+        TransparencyLevelHint = _prefs.Material == "磨砂"
+            ? [WindowTransparencyLevel.Blur, WindowTransparencyLevel.Transparent] : [WindowTransparencyLevel.Transparent];
+        if (_prefs.Material != "纯色") colors[2] = (_prefs.Material == "磨砂" ? "#CC" : "#88") + colors[2][1..];
+        _root.Opacity = Math.Clamp(_prefs.Transparency, 40, 100) / 100d;
+        if (_prefs.Accent is { } accent && Color.TryParse(accent, out _)) colors[5] = accent;
         string[] keys = ["IslandInk", "IslandMuted", "IslandSurface", "IslandEdge", "IslandTile", "IslandAccent", "IslandAlert"];
         for (int i = 0; i < keys.Length; i++) Application.Current!.Resources[keys[i]] = new SolidColorBrush(Color.Parse(colors[i]));
         Application.Current!.RequestedThemeVariant = light ? Avalonia.Styling.ThemeVariant.Light : Avalonia.Styling.ThemeVariant.Dark;
@@ -178,9 +187,16 @@ internal sealed partial class IslandWindow
         ToolTip.SetTip(_homeDate,$"{now:yyyy年M月d日 dddd}  {CalendarStore.LunarDateText(now.LocalDateTime)}");
         _homeWork.Text = "今日实际工时 "+WorkTime.Format(_todo.WorkedOn(DateOnly.FromDateTime(now.LocalDateTime), now));
         _homeTasks.Text = !_prefs.TodoEnabled ? "待办已关闭" : _todo.GetPreview(now,_prefs.CarryTodo)?.Text ?? "今天的待办已完成";
-        foreach (var item in CalendarStore.Events(now.LocalDateTime.Date, now.LocalDateTime.Date.AddDays(1)))
+        if (now >= _nextCalendarSync) _ = SyncCalendars();
+        foreach (var item in Schedule(now.LocalDateTime.Date, 2).Where(item => !item.Declined))
             if (CalendarStore.ShouldRemind(item, now.LocalDateTime)) { _compactAlert = "日程 · " + item.Title; _alertEnd = now.AddSeconds(5); }
         if (!_previewMode && _expanded && _page == "音乐" && now - _lastMusic > TimeSpan.FromSeconds(2) && _refreshMusic is not null) _ = _refreshMusic();
+        if (!_previewMode && !_expanded && _prefs.CompactWidgets is { } widgets)
+        {
+            if (widgets.Contains("音乐") && now - _lastMusic > TimeSpan.FromSeconds(3)) _ = RefreshWidgetTrack();
+            if (widgets.Any(widget => widget is "系统监控" or "设备电量") && now - _lastSystem > TimeSpan.FromSeconds(5)) _ = RefreshSystem();
+        }
+        if (!_previewMode) PollDesktop(now);
         PollPomodoro(now);
         UpdateHomeHabits(now);
         if (!_previewMode && _expanded && (_page is "系统" or "首页") && now - _lastSystem > TimeSpan.FromSeconds(3)) _ = RefreshSystem();

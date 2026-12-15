@@ -52,6 +52,23 @@ public partial class App : Application
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(IntPtr window, int id);
 
+    private (int Key, int Modifiers)? _meetingBound;
+    private bool BindMeeting(CalendarOptions options)
+    {
+        (int Key, int Modifiers)? next = options.JoinShortcut ? (options.MeetingKey, options.MeetingModifiers) : null;
+        if (next == _meetingBound) return true;
+        if (_meetingBound.HasValue) UnregisterHotKey(_hotkeyWindow, MeetingHotkey);
+        bool Register((int Key, int Modifiers) combo) =>
+            RegisterHotKey(_hotkeyWindow, MeetingHotkey, (uint)combo.Modifiers | 0x4000, (uint)combo.Key);
+        if (next is { } requested && !Register(requested))
+        {
+            if (_meetingBound is { } previous && !Register(previous)) _meetingBound = null;
+            return false;
+        }
+        _meetingBound = next;
+        return true;
+    }
+
     private bool BindClipboardShortcut(ClipboardOptions options)
     {
         if (_hotkeyWindow == IntPtr.Zero) return false;
@@ -168,15 +185,8 @@ public partial class App : Application
         ClipboardSettings.BindShortcut = BindClipboardShortcut;
         ClipboardSettings.Changed += () => BindClipboardShortcut(ClipboardSettings.Options);
         BindClipboardShortcut(ClipboardSettings.Options);
-        bool meetingBound = false;
-        void SyncMeetingShortcut()
-        {
-            if (meetingBound == CalendarStore.Options.JoinShortcut) return;
-            if (CalendarStore.Options.JoinShortcut) meetingBound = RegisterHotKey(hwnd, MeetingHotkey, 0x4005, 'J');
-            else { UnregisterHotKey(hwnd, MeetingHotkey); meetingBound = false; }
-        }
-        CalendarStore.Changed += SyncMeetingShortcut;
-        SyncMeetingShortcut();
+        CalendarSettings.BindMeeting = BindMeeting;
+        CalendarSettings.MeetingUnavailable = !BindMeeting(CalendarStore.Options);
         presenter.ApprovalVisibilityChanged += visible =>
         {
             for (int i = 0; i < ApprovalKeys.Length; i++)
@@ -189,7 +199,7 @@ public partial class App : Application
         {
             if (message != HotkeyMessage) return IntPtr.Zero;
             long hotkey = wparam.ToInt64();
-            if (hotkey == MeetingHotkey && meetingBound)
+            if (hotkey == MeetingHotkey && _meetingBound.HasValue)
             {
                 window.JoinCurrentMeeting();
                 handled = true;

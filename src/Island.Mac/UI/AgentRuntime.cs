@@ -33,9 +33,10 @@ internal sealed partial class IslandWindow
     {
         _agentHotKeys?.Dispose();_agentHotKeys=null;
         bool approvals = _agents.Enabled && _agents.Approval;
-        bool clipboard = _prefs.Clipboard || _richClipboard;
-        if (!_previewMode && (approvals || clipboard))
-            _agentHotKeys = new MacAgentHotKeys(DecideSingleAgent, approvals, clipboard ? () => Reveal("剪贴板") : null);
+        bool clipboard = (_prefs.Clipboard || _richClipboard) && _prefs.ClipboardShortcut;
+        if (!_previewMode && (approvals || clipboard || _prefs.JoinKey != null))
+            _agentHotKeys = new MacAgentHotKeys(DecideSingleAgent, approvals, clipboard ? OpenClipboardHistory : null,
+                _prefs.PasteKey, JoinMeeting, _prefs.JoinKey);
     }
     private bool _watchCodexQuota=Load<bool?>("agent-quota-watch.json")??false;
     private DateTimeOffset _nextQuotaRead;
@@ -69,7 +70,10 @@ internal sealed partial class IslandWindow
             if(done.IsCompletedSuccessfully)ObserveAgentQuota("Codex",done.Result.Slots);
             else _=done.Exception;
         }
-        if(!_agents.Enabled||AgentReminders.Options.QuotaPercent<=0||now<_nextQuotaRead)return;
+        if (_prefs.WatchExtraQuota && now >= _nextQuotaRead && _agents.Enabled && AgentReminders.Options.QuotaPercent > 0 &&
+            _extraQuotaRead is not { IsCompleted: false }) _extraQuotaRead = ReadExtraQuotas();
+        if (now < _nextQuotaRead || ((!_agents.Enabled || AgentReminders.Options.QuotaPercent <= 0) &&
+            _prefs.CompactWidgets?.Contains("配额环") != true)) return;
         _nextQuotaRead=now.AddMinutes(1);
         if(_watchCodexQuota&&_agents.SourceEnabled("Codex")&&_quotaRead is null)_quotaRead=MacServices.ReadCodexQuotaSnapshot();
         if(_agents.SourceEnabled("Claude")&&!string.IsNullOrWhiteSpace(_claudeQuotaFile))
@@ -86,6 +90,56 @@ internal sealed partial class IslandWindow
             }catch(Exception error)when(error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException){}
     }
 
+    private Task? _extraQuotaRead;
+    private async Task ReadExtraQuotas()
+    {
+        foreach (var profile in _quotaProfiles.Where(item => item.Service is "Codex" or "Claude"))
+        {
+            if (!_agents.SourceEnabled(profile.Service) || !_prefs.WatchExtraQuota) continue;
+            try
+            {
+                var slots = profile.Service == "Codex" ? (await MacServices.ReadCodexQuotaSnapshot(profile.Path)).Slots :
+                    await ReadClaudeProfile(profile.Path);
+                if (_quotaProfiles.Contains(profile) && _prefs.WatchExtraQuota)
+                    ObserveAgentQuota(profile.Service, slots.Select(slot => slot with { Key = profile.Name + " · " + slot.Key }));
+            }
+            catch (Exception) { /* An unavailable profile must not block the other accounts. */ }
+        }
+    }
+
+    private readonly Island.App.Providers.CodexTurnLog _turnLog = new();
+    private DateTimeOffset _nextTurnRead;
+    private async Task<bool> RecoverTurns(DateTimeOffset now)
+    {
+        if (_previewMode || now < _nextTurnRead || !_agents.SourceEnabled("Codex")) return false;
+        _nextTurnRead = now.AddSeconds(3);
+        var active = _sessions.Values.Where(item => item.Source == "Codex" && item.Request == null &&
+            item.State is "运行中" or "等待回答" or "请查看终端" && item.ReplyMarker != "…").ToArray();
+        var ended = await Task.Run(() =>
+        {
+            var paths = new HashSet<string>();
+            var result = new List<AgentSession>();
+            foreach (var item in active)
+            {
+                var path = Island.App.Providers.CodexTurnLog.FindTranscript(AgentHooks.CodexHome, item.Id, null, item.Time);
+                if (path == null || new FileInfo(path).LinkTarget != null) continue;
+                paths.Add(path);
+                if (_turnLog.Read(path) is { } end && end.Time >= item.Time)
+                    result.Add(item with { State = end.State, Time = end.Time, LastEvent = "Stop",
+                        Answer = end.Answer, ReplyMarker = end.ReplyMarker });
+            }
+            _turnLog.Retain(paths);
+            return result;
+        });
+        foreach (var item in ended)
+        {
+            if (!_sessions.TryGetValue((item.Source, item.Id), out var current) || current.Time > item.Time || current.Request != null) continue;
+            _sessions[(item.Source, item.Id)] = InterpretAgent(item);
+            ReceiveAgentEvent(item);
+        }
+        return ended.Count > 0;
+    }
+
     private AgentSession InterpretAgent(AgentSession item)=>_agents.ReplyMarkers&&item.LastEvent=="Stop"
         ? item with{State=item.ReplyMarker switch{"↩"=>"等你回复","…"=>"运行中",_=>item.State}}:item;
 
@@ -95,6 +149,7 @@ internal sealed partial class IslandWindow
         bool changed=AgentHooks.ReadEvents(_sessions,ReceiveAgentEvent);
         foreach(var (key,value) in _sessions.ToArray())_sessions[key]=InterpretAgent(value);
         var now=DateTimeOffset.UtcNow;
+        changed |= await RecoverTurns(now);
         PollAgentQuota(now);
         if(_agents.SourceEnabled("WorkBuddy")&&now>=_nextWorkBuddyRead&&!_previewMode)
         {
@@ -134,7 +189,12 @@ internal sealed partial class IslandWindow
         if(_agentNoticeWindow is not null&&now>=_noticeExpires)
         {
             if(AgentReminders.Options.Appearance.HoverHold&&_agentNoticeWindow.IsPointerOver)_noticeExpires=now.AddSeconds(1);
-            else CloseAgentNotices();
+            else
+            {
+                _agentNotices.RemoveAll(entry => entry.Kind is not (AgentNoticeKind.Approval or AgentNoticeKind.Question));
+                if (_agentNotices.Count == 0) CloseAgentNotices();
+                else { _noticeExpires = DateTimeOffset.MaxValue; RenderAgentNotices(); }
+            }
         }
         return changed;
     }
@@ -144,6 +204,11 @@ internal sealed partial class IslandWindow
     {
         if(!_agents.SourceEnabled(incoming.Source)||incoming.Time<_agentStartedAt.AddSeconds(-1))return;
         var item=InterpretAgent(incoming);
+        if (item.State != "等待回答" && _agentNotices.RemoveAll(notice => notice.Kind == AgentNoticeKind.Question &&
+            notice.Session.Source == item.Source && notice.Session.Id == item.Id) > 0)
+        {
+            if (_agentNotices.Count == 0) CloseAgentNotices(); else RenderAgentNotices();
+        }
         if(item.Request is {}request&&AgentApprovals.EnabledFor(_agents,item.Source)&&AgentApprovals.Valid(item,DateTimeOffset.UtcNow))
         {
             if(!_agents.ApprovalInForeground&&InAgentForeground(item)){AgentApprovals.Reply(item,"terminal");return;}
@@ -206,7 +271,7 @@ internal sealed partial class IslandWindow
         if(_agentNotices.Count>8)_agentNotices.RemoveAt(0);
         var look=AgentReminders.Options.Appearance;
         int seconds=preview?5:kind switch{AgentNoticeKind.Done=>look.DoneSeconds,AgentNoticeKind.Error=>look.ErrorSeconds,
-            AgentNoticeKind.YourTurn or AgentNoticeKind.Question=>look.YourTurnSeconds,AgentNoticeKind.Approval=>0,_=>5};
+            AgentNoticeKind.YourTurn=>look.YourTurnSeconds,AgentNoticeKind.Question or AgentNoticeKind.Approval=>0,_=>5};
         _noticeExpires=seconds==0?DateTimeOffset.MaxValue:DateTimeOffset.UtcNow.AddSeconds(seconds);
         RenderAgentNotices();
     }
@@ -251,7 +316,12 @@ internal sealed partial class IslandWindow
             var details=new StackPanel{Spacing=5};
             var source=Row(AgentBrand(session.Source),Text(session.Source+" · "+AgentReminders.Title(kind),13));
             if(look.Style!=AgentNoticeStyle.Wings||doubleColumn)details.Children.Add(source);
-            details.Children.Add(AgentNoticeText(session.Title,look.Markdown,look.MessageLines));
+            details.Children.Add(new ScrollViewer { MaxHeight = Math.Max(80, look.MessageLines * 22),
+                Content = AgentNoticeText(session.Title, look.Markdown, 0) });
+            if (kind == AgentNoticeKind.Question && !string.IsNullOrWhiteSpace(session.Detail))
+                details.Children.Add(new ScrollViewer { MaxHeight = 160, Content = Text(session.Detail) });
+            if (!string.IsNullOrWhiteSpace(session.Answer) && session.Answer != session.Title)
+                details.Children.Add(new ScrollViewer { MaxHeight = 190, Content = AgentNoticeText(session.Answer, look.Markdown, 0) });
             if(look.InlineMetadata)details.Children.Add(Muted($"{session.Model??"模型未报告"} · {session.Time.ToLocalTime():HH:mm:ss}",11));
             if(session.Request is not null&&AgentApprovals.Valid(session,DateTimeOffset.UtcNow))
             {

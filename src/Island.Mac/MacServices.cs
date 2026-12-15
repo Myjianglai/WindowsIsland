@@ -152,8 +152,10 @@ internal static class MacServices
                 if (limits.TryGetProperty(name, out var slot) && slot.ValueKind == JsonValueKind.Object &&
                     slot.TryGetProperty("usedPercent", out var pct) && pct.TryGetDouble(out var used))
                 {
-                    values.Add($"已用 {used:0.#}%");
+
                     long? reset=slot.TryGetProperty("resetsAt",out var resetAt)&&resetAt.TryGetInt64(out var stamp)?stamp:null;
+                    var when = reset is > 0 and <= 253402300799 ? $" · {DateTimeOffset.FromUnixTimeSeconds(reset.Value).ToLocalTime():MM-dd HH:mm} 重置" : "";
+                    values.Add($"已用 {used:0.#}%{when}");
                     slots.Add(new(name,used,reset));
                 }
             return new(values.Count == 0 ? "Codex 未返回用量百分比" : string.Join(" · ",values),slots.ToArray());

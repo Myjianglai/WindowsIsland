@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Island.App.Persistence;
 using Avalonia.Input;
 using System.Runtime.InteropServices;
 using Avalonia.Input.Platform;
@@ -21,6 +22,13 @@ internal sealed partial class IslandWindow
     private sealed record RichText(byte[]? Html, byte[]? Rtf, string? Plain);
 
     private readonly List<(string Label, byte[]? Png, string[]? Paths, RichText? Rich)> _richHistory = [];
+
+    private sealed record RichEntry(string Label, byte[]? Png, string[]? Paths, RichText? Rich);
+    private void SaveRich()
+    {
+        var entries = _richHistory.Select(item => new RichEntry(item.Label, item.Png, item.Paths, item.Rich));
+        LocalDataStore.WriteProtected("rich-history.json", _prefs.SessionOnly || !_richClipboard ? Array.Empty<RichEntry>() : entries.ToArray());
+    }
 
     private async Task PollRichClipboard()
     {
@@ -51,6 +59,7 @@ internal sealed partial class IslandWindow
                 RememberRich(html is not null ? "富文本 · HTML" : "富文本 · RTF", null, null, new(html, rtf, plain));
             return;
         }
+        if (!_prefs.RecordImages) return;
         using var bitmap = await clipboard.TryGetBitmapAsync();
         if (bitmap is null || (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height > 8_000_000) return;
         using var buffer = new MemoryStream();
@@ -68,16 +77,20 @@ internal sealed partial class IslandWindow
     {
         _richHistory.Insert(0, (label, png, paths, rich));
         if (_richHistory.Count > 10) _richHistory.RemoveAt(10);
+        if (!_prefs.SessionOnly) SaveRich();
         if (_expanded && _page == "剪贴板") ShowClipboard();
     }
 
-    private void RenderRichClipboard()
+    private void RenderRichClipboard(StackPanel list, string filter, string query, Action refresh, Func<Task>? afterCopy = null)
     {
-        if (!_richClipboard) return;
-        _body.Children.Add(Text("图片、文件和富文本 · 本次运行", 14));
+        if (!_richClipboard || filter is "收藏" or "文字") return;
         foreach (var entry in _richHistory)
         {
-            _body.Children.Add(Row(ActionButton(entry.Label, async () =>
+            if (filter == "图片" && entry.Png == null || filter == "文件" && entry.Paths == null) continue;
+            if (!entry.Label.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                entry.Rich?.Plain?.Contains(query, StringComparison.OrdinalIgnoreCase) != true &&
+                entry.Paths?.Any(path => path.Contains(query, StringComparison.OrdinalIgnoreCase)) != true) continue;
+            list.Children.Add(Row(ActionButton(entry.Label, async () =>
             {
                 if (Clipboard is not { } clipboard) return;
                 if (entry.Rich is { } rich)
@@ -89,12 +102,14 @@ internal sealed partial class IslandWindow
                     if (rich.Plain is not null) item.SetText(rich.Plain);
                     transfer.Add(item);
                     await clipboard.SetDataAsync(transfer);
+                    if (afterCopy != null) await afterCopy();
                     return;
                 }
                 if (entry.Png is { } png)
                 {
                     using var image = new Bitmap(new MemoryStream(png));
                     await clipboard.SetBitmapAsync(image);
+                    if (afterCopy != null) await afterCopy();
                     return;
                 }
                 var files = new List<IStorageItem>();
@@ -108,10 +123,10 @@ internal sealed partial class IslandWindow
                     }
                     if (files.Count == 0) throw new IOException("原文件已移动或不可访问。");
                     await clipboard.SetFilesAsync(files);
+                    if (afterCopy != null) await afterCopy();
                 }
                 finally { foreach (var item in files) item.Dispose(); }
-            })));
+            }), Flat("移除", () => { _richHistory.Remove(entry); SaveRich(); refresh(); })));
         }
-        _body.Children.Add(Flat("清空富剪贴板记录", () => { _richHistory.Clear(); ShowClipboard(); }));
     }
 }
