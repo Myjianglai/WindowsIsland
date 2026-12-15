@@ -144,14 +144,31 @@ internal sealed partial class IslandWindow
         : $"{bytes / (double)(1L << 20):0.0} MiB";
     private static string Rate(double bytes)=>bytes>=1024*1024?$"{bytes/1024/1024:0.0} MB/s":$"{bytes/1024:0.0} KB/s";
 
-    private async Task RefreshDevices()
+    private readonly List<(string Name, string Level)> _compactDevices = new();
+    private DateTimeOffset _nextDeviceRead;
+    private bool _readingDevices;
+
+    private Task RefreshDevices() => RefreshDevices(true);
+
+    private async Task RefreshDevices(bool showPage)
     {
+        if (_readingDevices) return;
+        _readingDevices = true;
+        _nextDeviceRead = DateTimeOffset.Now.AddMinutes(1);
+        var devices = new List<(string Name, string Level)>();
+        var prefs = _prefs;
         try
         {
-            _deviceRows.Children.Clear();_deviceRows.Children.Add(Card(Text("正在读取设备…")));
-            string battery=MacServices.SummarizeBattery(await MacServices.Run("/usr/bin/pmset","-g","batt"));
-            string report=await MacServices.Run("/usr/sbin/system_profiler","SPBluetoothDataType","-json","-detailLevel","mini");
-            _deviceRows.Children.Clear();_deviceRows.Children.Add(Card(SettingRow("电脑",Text(battery,18))));
+            if (showPage)
+            {
+                _deviceRows.Children.Clear();
+                _deviceRows.Children.Add(Card(Text("正在读取设备…")));
+            }
+            var battery = BatteryStatus.Parse(await MacServices.Run("/usr/bin/pmset","-g","batt"));
+            _batteryStatus = battery;
+            string report = prefs.ShowBluetooth
+                ? await MacServices.Run("/usr/sbin/system_profiler","SPBluetoothDataType","-json","-detailLevel","mini")
+                : "{}";
             using var document=JsonDocument.Parse(report);
             void Find(JsonElement node)
             {
@@ -162,20 +179,39 @@ internal sealed partial class IslandWindow
                     if(property.Value.ValueKind==JsonValueKind.Object && property.Value.TryGetProperty("device_address",out _))
                     {
                         var levels=property.Value.EnumerateObject().Where(item=>item.Name.Contains("battery",StringComparison.OrdinalIgnoreCase)).Select(item=>item.Value.ToString()).ToArray();
-                        _deviceRows.Children.Add(Card(SettingRow(property.Name,Text(levels.Length>0?string.Join(" / ",levels):"电量未知")),outline:true));
+                        devices.Add((property.Name, levels.Length > 0 ? string.Join(" / ", levels) : "电量未知"));
                     }
                     else Find(property.Value);
                 }
             }
-            if (_prefs.ShowBluetooth) Find(document.RootElement);
-            if (_prefs.ShowControllers) foreach (var controller in MacControllerBatteries.Read())
-                _deviceRows.Children.Add(Card(SettingRow(controller.Name + " · 手柄", Text(controller.Level)), outline: true));
-            if (_prefs.Logitech)
+            if (prefs.ShowBluetooth) Find(document.RootElement);
+            if (prefs.ShowControllers) foreach (var controller in MacControllerBatteries.Read())
+                devices.Add((controller.Name + " · 手柄", controller.Level));
+            if (prefs.Logitech)
                 foreach (var device in await Task.Run(MacLogitech.ReadAsync))
-                    _deviceRows.Children.Add(Card(SettingRow(device.Name + " · " + device.Connection, Text(device.Level)), outline: true));
-            if(_deviceRows.Children.Count==1)_deviceRows.Children.Add(Muted("系统没有报告可读取电量的蓝牙设备。"));
+                    devices.Add((device.Name + " · " + device.Connection, device.Level));
+            if (prefs.ShowBluetooth != _prefs.ShowBluetooth || prefs.ShowControllers != _prefs.ShowControllers || prefs.Logitech != _prefs.Logitech)
+                return;
+            _compactDevices.Clear();
+            _compactDevices.AddRange(devices.Where(d => d.Level != "电量未知").Distinct());
+            if (showPage || _page == "设备")
+            {
+                _deviceRows.Children.Clear();
+                _deviceRows.Children.Add(Card(SettingRow("电脑", Text(battery.Summary, 18))));
+                foreach (var device in devices)
+                    _deviceRows.Children.Add(Card(SettingRow(device.Name, Text(device.Level)), outline: true));
+                if (devices.Count == 0) _deviceRows.Children.Add(Muted("系统没有报告可读取电量的设备。"));
+            }
         }
-        catch(Exception ex){_status.Text=FriendlyError(ex);}
+        catch (Exception ex)
+        {
+            if (showPage || _page == "设备")
+            {
+                _deviceRows.Children.Clear();
+                _deviceRows.Children.Add(Muted(FriendlyError(ex)));
+            }
+        }
+        finally { _readingDevices = false; }
     }
 
     private void ShowQuota()

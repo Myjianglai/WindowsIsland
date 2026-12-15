@@ -194,7 +194,8 @@ internal sealed partial class IslandWindow
         if (!_previewMode && !_expanded && _prefs.CompactWidgets is { } widgets)
         {
             if (widgets.Contains("音乐") && now - _lastMusic > TimeSpan.FromSeconds(3)) _ = RefreshWidgetTrack();
-            if (widgets.Any(widget => widget is "系统监控" or "设备电量") && now - _lastSystem > TimeSpan.FromSeconds(5)) _ = RefreshSystem();
+            if (widgets.Contains("设备电量") && now >= _nextDeviceRead) _ = RefreshDevices(false);
+            if (widgets.Contains("系统监控") && now - _lastSystem > TimeSpan.FromSeconds(5)) _ = RefreshSystem();
         }
         if (!_previewMode) PollDesktop(now);
         PollPomodoro(now);

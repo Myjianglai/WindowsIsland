@@ -76,32 +76,12 @@ internal sealed partial class IslandWindow
                 })));
                 break;
             case "收起样式":
-                SettingsSection("岛体外观");
-                AddSettingsChoice("停靠边缘", new[]{"顶部","底部","左侧","右侧"}, _prefs.Edge, value => { _prefs=_prefs with{Edge=value};ClearWindowPlacement();SavePreferences(); });
-                AddSettingsChoice("收起形态", new[]{"刘海","胶囊","指示条"}, _prefs.Shape, value => { _prefs=_prefs with{Shape=value};SavePreferences(); });
-                AddSettingsSlider("大小（%）",80,140,_prefs.Scale,value=>{_prefs=_prefs with{Scale=value};SavePreferences();},10);
-                AddSettingsToggle("极简模式", _prefs.Minimal, enabled => { _prefs = _prefs with { Minimal = enabled }; SavePreferences(); });
-                AddSettingsSlider("固定宽度（0 自适应）", 0, 1000, _prefs.CompactWidth, value => { _prefs = _prefs with { CompactWidth = value }; SavePreferences(); }, 50);
-                AddSettingsSlider("最小高度", 24, 90, _prefs.CompactHeight, value => { _prefs = _prefs with { CompactHeight = value }; SavePreferences(); });
-                SettingsSection("显示内容");
-                WidgetSettings();
-                AddSettingsToggle("Jira 月度工时（三段式）", ShowJiraSettlement, enabled =>
-                {
-                    _prefs = _prefs with { CompactJiraSettlement = enabled };
-                    _jiraSyncError = null;
-                    _nextJiraRefresh = DateTimeOffset.MinValue;
-                    SavePreferences();
-                    if (!_previewMode) _ = RefreshJiraCompact(force: true);
-                });
+                RenderCompactSettings();
                 break;
             case "显示器与时钟":
                 SettingsSection("时钟");
                 AddSettingsToggle("使用 24 小时制",_prefs.Use24Hour,value=>{_prefs=_prefs with{Use24Hour=value};SavePreferences();});
                 SettingsSection("音乐");
-                AddSettingsChoice("音乐预览文字", ["不显示文字", "歌名", "当前歌词"], _prefs.MusicPreview, value =>
-                { _prefs = _prefs with { MusicPreview = value }; SavePreferences(); });
-                AddSettingsToggle("显示专辑封面", _prefs.Cover, enabled => { _prefs = _prefs with { Cover = enabled }; SavePreferences(); });
-                AddSettingsToggle("显示律动条", _prefs.Rhythm, enabled => { _prefs = _prefs with { Rhythm = enabled }; SavePreferences(); });
                 AddSettingsChoice("播放器", MusicPlayers, MusicPlayers[_neteaseSelected ? 1 : 0], value =>
                 {
                     SetMusicPlayer(value == MusicPlayers[1]);
@@ -123,7 +103,6 @@ internal sealed partial class IslandWindow
                 string[] monitors = ["自动", .. Screens.All.Select((screen, index) => $"{index + 1} · {screen.Bounds.Width} × {screen.Bounds.Height}")];
                 AddSettingsChoice("指定显示器", monitors, monitors.ElementAtOrDefault(_prefs.ScreenIndex + 1) ?? monitors[0],
                     value => { _prefs = _prefs with { ScreenIndex = Array.IndexOf(monitors, value) - 1 }; ClearWindowPlacement(); SavePreferences(); });
-                AddSettingsToggle("显示收起时钟", _prefs.Clock, value => { _prefs = _prefs with { Clock = value }; SavePreferences(); });
                 break;
             case "窗口行为":
                 SettingsSection("窗口");
@@ -135,7 +114,6 @@ internal sealed partial class IslandWindow
                 AddSettingsToggle("收起时置顶",_prefs.CompactTopmost,value=>{_prefs=_prefs with{CompactTopmost=value};SavePreferences();});
                 AddSettingsToggle("失去焦点时收起", _prefs.CollapseOnBlur, value => { _prefs = _prefs with { CollapseOnBlur = value }; SavePreferences(); });
                 AddSettingsSlider("悬停展开秒数（0 关闭）", 0, 10, _prefs.HoverSeconds, value => { _prefs = _prefs with { HoverSeconds = value }; SavePreferences(); });
-                AddSettingsToggle("OLED 像素偏移", _prefs.PixelShift, value => { _prefs = _prefs with { PixelShift = value }; SavePreferences(); });
                 break;
             case "数据源": RenderSourceSettings(); break;
             case "展开外观":
@@ -210,9 +188,9 @@ internal sealed partial class IslandWindow
                 AddSettingsNote("当前可读取 Codex CLI 和 Claude 状态文件。阈值及重置提醒可在「AI 提醒」配置。额度页支持添加多个 Codex / Claude 账号及手动记录 WorkBuddy 积分。可单次查询 DeepSeek 余额。附加 Codex / Claude 账号刷新后显示额度环。");break;
             case "显示与设备":
                 SettingsSection("设备电量");AddSettingsRow("本机与蓝牙设备电量",Button("查看设备",()=>Reveal("设备")));
-                AddSettingsToggle("蓝牙设备", _prefs.ShowBluetooth, enabled => { _prefs = _prefs with { ShowBluetooth = enabled }; SavePreferences(); });
-                AddSettingsToggle("读取罗技 Bolt / Unifying 接收器电量", _prefs.Logitech, enabled => { _prefs = _prefs with { Logitech = enabled }; SavePreferences(); });
-                AddSettingsToggle("游戏手柄", _prefs.ShowControllers, enabled => { _prefs = _prefs with { ShowControllers = enabled }; SavePreferences(); });
+                AddSettingsToggle("蓝牙设备", _prefs.ShowBluetooth, enabled => { _prefs = _prefs with { ShowBluetooth = enabled }; _compactDevices.Clear(); _nextDeviceRead = default; SavePreferences(); });
+                AddSettingsToggle("读取罗技 Bolt / Unifying 接收器电量", _prefs.Logitech, enabled => { _prefs = _prefs with { Logitech = enabled }; _compactDevices.Clear(); _nextDeviceRead = default; SavePreferences(); });
+                AddSettingsToggle("游戏手柄", _prefs.ShowControllers, enabled => { _prefs = _prefs with { ShowControllers = enabled }; _compactDevices.Clear(); _nextDeviceRead = default; SavePreferences(); });
                 AddSettingsToggle("本机低电量提醒", _prefs.BatteryAlerts, enabled => { _prefs = _prefs with { BatteryAlerts = enabled }; SavePreferences(); });
                 AddSettingsSlider("低电量阈值（%）", 5, 50, _prefs.LowBattery, value => { _prefs = _prefs with { LowBattery = value }; SavePreferences(); });
                 break;

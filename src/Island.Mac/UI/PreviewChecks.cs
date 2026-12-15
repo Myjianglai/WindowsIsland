@@ -260,11 +260,48 @@ internal sealed partial class IslandWindow
         Console.WriteLine("PASS process CPU/memory column clicks, ascending/descending, all-process ranking, refresh and saved preference");
     }
 
+    private void CheckCompactSettings()
+    {
+        var original = _prefs;
+        _prefs = _prefs with { Shape = "刘海", CompactWidth = 0, Minimal = false, Scale = 100 };
+        RenderSettings("收起样式");
+        IEnumerable<T> Controls<T>() where T : Control => _settingsBody.GetVisualDescendants().OfType<T>();
+        void Click(string text) => Controls<Button>().First(b => Equals(b.Content, text))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        bool Has(string title) => Controls<TextBlock>().Any(t => t.Text?.StartsWith(title) == true);
+        if (!Has("显示内容") || !Has("音乐预览") || !Has("尺寸与位置")) throw new Exception("Compact sections missing");
+        var auto = Controls<ToggleSwitch>().Single(t => Avalonia.Automation.AutomationProperties.GetName(t) == "自适应宽度");
+        var width = Controls<Slider>().Single(s => s.Maximum == 720);
+        if (width.IsEnabled) throw new Exception("Automatic width not applied");
+        auto.IsChecked = false;
+        width.Value = 315;
+        auto.IsChecked = true;
+        auto.IsChecked = false;
+        if (_prefs.CompactWidth != 315) throw new Exception("Fixed width lost");
+        var first = WidgetOrder().First();
+        Click("↓");
+        if (WidgetOrder().ElementAt(1) != first) throw new Exception("Reordering failed");
+        Click("右侧");
+        Controls<Slider>().Single(s => s.Maximum == 100).Value = 80;
+        ShowCompact();
+        if (_prefs.EdgePosition != 80 || Height != 315 || Width != _prefs.CompactHeight || _root.Child != _sideContent)
+            throw new Exception("Vertical dock failed");
+        Click("指示条");
+        if (Has("显示内容") || Has("音乐预览") || Height != 72) throw new Exception("Strip settings failed");
+        Click("胶囊");
+        Click("顶部");
+        if (!Has("显示内容 · 胶囊") || Width != 315) throw new Exception("Capsule settings failed");
+        _prefs = original;
+        SavePreferences();
+        Console.WriteLine("PASS compact settings");
+    }
+
     private async Task CheckSettingsParity(string directory)
     {
         _prefs=_prefs with{Skin="经典黑",Light=false};ApplyTheme();OpenSettings("待办");
         if (_settingsNav.Count != SettingsPages.Length) throw new Exception("Missing Windows-aligned settings categories");
         foreach (var page in SettingsPages) { RenderSettings(page.Name); _settingsWindow!.UpdateLayout(); }
+        CheckCompactSettings();
         foreach (var (section, file, required) in new[]
         {
             ("版本与更新", "settings-update.png", new[] { "检查更新", "下载并校验 ZIP", "打开 GitLab 发布页", "验证并保存" }),

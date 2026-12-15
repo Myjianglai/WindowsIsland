@@ -16,7 +16,7 @@ internal sealed partial class IslandWindow
         new("", "概览", "首页 功能 差异 支持", "首页"),
         new("基础", "常规", "开机 启动 退出", "系统"),
         new("基础", "外观", "主题 配色 深色 浅色 奶油 透明度 材质 强调色", "音乐"),
-        new("基础", "收起样式", "刘海 胶囊 指示条 停靠 缩放", "设备"),
+        new("基础", "收起样式", "刘海 胶囊 指示条 停靠 缩放 显示内容 时间 音乐预览 歌词 封面 律动条 尺寸与位置 宽度 高度 OLED 极简模式 Jira 配额环 电量 系统监控 待办提醒", "设备"),
         new("基础", "展开外观", "功能页 标签 顺序 工具 右键 滚轮", "首页"),
         new("基础", "显示器与时钟", "时间 24 歌词 屏幕", "系统"),
         new("基础", "窗口行为", "置顶 收起 延迟 保持 全屏 最大化 避让 悬停 OLED", "文件"),
@@ -153,12 +153,13 @@ internal sealed partial class IslandWindow
     {
         var select=new ComboBox{ItemsSource=choices,SelectedItem=value,MinWidth=170};select.SelectionChanged+=(_,_)=>{if(select.SelectedItem is string choice)save(choice);};AddSettingsRow(label,select);
     }
-    private void AddSettingsSlider(string label,int minimum,int maximum,int value,Action<int> save,int step=1)
+    private Slider AddSettingsSlider(string label,int minimum,int maximum,int value,Action<int> save,int step=1)
     {
         var slider=new Slider{Minimum=minimum,Maximum=maximum,Value=value,Width=210,TickFrequency=step,IsSnapToTickEnabled=true};
         var number=Muted(value.ToString(),11);number.Width=35;
         var control=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,Children={number,slider}};
         slider.ValueChanged+=(_,_)=>{number.Text=((int)slider.Value).ToString();save((int)slider.Value);};AddSettingsRow(label,control);
+        return slider;
     }
     private void AddSettingsNote(string message)=>_settingsBody.Children.Add(new TextBlock{Text=message,TextWrapping=TextWrapping.Wrap,FontSize=12,Classes={"muted"},Margin=new Thickness(0,8,0,2)});
     private void ApplySettingsRowStyles()

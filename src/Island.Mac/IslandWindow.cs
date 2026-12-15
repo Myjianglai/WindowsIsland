@@ -29,8 +29,9 @@ internal sealed record MacPreferences(string Edge = "顶部", bool Light = false
     string MusicPreview = "当前歌词", bool Cover = false, bool Rhythm = false,
     bool RemainingQuota = false, bool UseQuotaRing = true, bool WatchExtraQuota = false,
     string[]? ChatAlerts = null, bool Logitech = false, bool HideFullscreen = false, bool MinimizeMaximized = false, string AvoidApps = "",
-    bool Minimal = false, int CompactWidth = 0, int CompactHeight = 34, string Material = "纯色",
-    bool ShowBluetooth = true, bool ShowControllers = true, bool RecordImages = true, bool SessionOnly = true);
+    bool Minimal = false, int CompactWidth = 0, int CompactHeight = 38, string Material = "纯色",
+    bool ShowBluetooth = true, bool ShowControllers = true, bool RecordImages = true, bool SessionOnly = true,
+    string[]? CompactOrder = null, int EdgePosition = 50, int FixedWidth = 230);
 
 internal sealed partial class IslandWindow : Window
 {
@@ -158,9 +159,13 @@ internal sealed partial class IslandWindow : Window
         ApplyIslandPalette();
     }
 
+    private bool SideDock => _prefs.Edge is "左侧" or "右侧";
+    private readonly LayoutTransformControl _sideContent = new();
+
     private void ResizeIsland(double width, double height)
     {
         if (_dragging) return;
+        if (!_expanded && SideDock) (width, height) = (height, width);
         var screen = _placement is {} placed ? Screens.ScreenFromPoint(new PixelPoint(placed.CenterX,placed.Top)) ?? Screens.Primary : Screens.ScreenFromWindow(this) ?? Screens.Primary;
         if (_prefs.ScreenIndex >= 0 && _prefs.ScreenIndex < Screens.All.Count) screen = Screens.All[_prefs.ScreenIndex];
         if (screen is null) { Width = width * _prefs.Scale / 100d; Height = height * _prefs.Scale / 100d; return; }
@@ -177,15 +182,11 @@ internal sealed partial class IslandWindow : Window
             if(Position!=target)Position=target;
             return;
         }
-        var docked = _prefs.Edge switch
-        {
-            "左侧" => new PixelPoint(area.X, area.Y + (area.Height - h) / 2),
-            "右侧" => new PixelPoint(area.Right - w, area.Y + (area.Height - h) / 2),
-            "底部" => new PixelPoint(area.X + (area.Width - w) / 2, area.Bottom - h),
-            _ => new PixelPoint(area.X + (area.Width - w) / 2, area.Y)
-        };
-        if (_prefs.PixelShift && !_expanded)
-            docked = new PixelPoint(Math.Clamp(docked.X + DateTime.Now.Minute % 5 - 2, area.X, Math.Max(area.X, area.Right - w)), docked.Y);
+        int shift = _prefs.PixelShift && !_expanded ? DateTime.Now.Minute % 5 - 2 : 0;
+        int Along(int space) => Math.Clamp((int)Math.Round(space * _prefs.EdgePosition / 100d) + shift, 0, Math.Max(0, space));
+        var docked = SideDock
+            ? new PixelPoint(_prefs.Edge == "左侧" ? area.X : area.Right - w, area.Y + Along(area.Height - h))
+            : new PixelPoint(area.X + Along(area.Width - w), _prefs.Edge == "底部" ? area.Bottom - h : area.Y);
         if(Position!=docked)Position=docked;
     }
 
@@ -205,9 +206,11 @@ internal sealed partial class IslandWindow : Window
         var now = DateTime.Now;
         var state = CompactPresentation(now);
         var agentCaption=AgentCompactCaption();
-        var musicLyric = _prefs.CompactWidgets?.Contains("音乐") == true ? null : CurrentNeteaseLyric();
+        bool composed = (_prefs.CompactWidgets is { Length: > 0 } || _prefs.CompactOrder != null)
+            && _alertEnd <= DateTimeOffset.Now && agentCaption == null;
+        var musicLyric = _prefs.CompactWidgets == null && !composed ? CurrentNeteaseLyric() : null;
         bool settlement = ShowJiraSettlement && state.Chips.Length > 0;
-        string? context = settlement ? agentCaption ?? musicLyric ?? (_prefs.Clock ? CompactClock(now) : null) : null;
+        string? context = settlement && !composed ? agentCaption ?? musicLyric ?? (_prefs.Clock ? CompactClock(now) : null) : null;
         if (!settlement && (agentCaption ?? musicLyric) is { } caption) state = (caption, [], false);
         if (_compactAlert != null && _alertEnd > DateTimeOffset.Now)
         {
@@ -236,17 +239,22 @@ internal sealed partial class IslandWindow : Window
             SetMetricChips(state.Chips, state.Stale, note, context);
             bool useIcons = state.Chips.Length > 0;
             Control content = useIcons ? _metricStrip : _summary;
-            if (_root.Child is StackPanel widgets && ReferenceEquals(widgets, _widgets)) widgets.Children.Clear();
-            if (_prefs.CompactWidgets is { Length: > 0 } && _alertEnd <= DateTimeOffset.Now && agentCaption == null)
+            _root.CornerRadius = new CornerRadius(_prefs.Shape == "胶囊" ? 100 : 7);
+            var target = composed ? (Control)_widgets : content;
+            if (_sideContent.Child != target || !SideDock) _sideContent.Child = null;
+            if (!composed) _widgets.Children.Clear();
+            if (SideDock)
             {
-                if (_root.Child != _widgets) _root.Child = _widgets;
-                ComposeWidgets(content, useIcons);
-                content = _widgets;
+                _root.Child = _sideContent;
+                _sideContent.LayoutTransform = new RotateTransform(_prefs.Edge == "左侧" ? -90 : 90);
+                _sideContent.Child = target;
             }
-            else if (_root.Child != content) _root.Child = content;
+            else _root.Child = target;
+            if (composed) ComposeWidgets(content, useIcons);
+            content = target;
             var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
             double factor = _prefs.Scale / 100d;
-            double available = screen is null ? 1000 * factor : screen.WorkingArea.Width / DesktopScaling - 12;
+            double available = screen is null ? 1000 * factor : (SideDock ? screen.WorkingArea.Height : screen.WorkingArea.Width) / DesktopScaling - 12;
             double limit = Math.Max(3, Math.Min(1000 * factor, available));
             content.IsVisible = true;
             content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -261,7 +269,7 @@ internal sealed partial class IslandWindow : Window
             {
                 content.IsVisible = true;
                 ResizeIsland(_prefs.CompactWidth == 0 ? width / factor : _prefs.CompactWidth,
-                    Math.Max(_prefs.CompactHeight, (content.DesiredSize.Height + 8) / factor));
+                    _prefs.CompactHeight);
             }
         }
     }
@@ -277,6 +285,7 @@ internal sealed partial class IslandWindow : Window
         _root.Padding = new Thickness(14, 5, 14, 10);
         _root.CornerRadius = new CornerRadius(23);
         _widgets.Children.Clear();
+        _sideContent.Child = null;
         _root.Child = _panel;
         ResizeExpanded();
         if (!_todoEditing && _prefs.StartPage is { } start && _navButtons.ContainsKey(start)) SelectPage(start);
