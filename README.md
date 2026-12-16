@@ -10,7 +10,7 @@
 
 | 平台 | 安装与启动 | 常用入口 |
 | --- | --- | --- |
-| Windows | 打开 [Windows 发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.5.8)，在 Assets 中下载 [Island.exe（x64）](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.5.8/Island.exe)，双击启动。 | 悬停展开，右键托盘图标打开设置。 |
+| Windows | 打开 [Windows 发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.5.9)，在 Assets 中下载 [Island.exe（x64）](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.5.9/Island.exe)，双击启动。 | 悬停展开，右键托盘图标打开设置。 |
 | macOS | 从 [macOS 预览发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.3.5-macos-preview.1) 下载 [Apple 芯片 ZIP](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.3.5-macos-preview.1/Island-Mac-0.3.5-osx-arm64.zip) 或 [Intel 芯片 ZIP](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.3.5-macos-preview.1/Island-Mac-0.3.5-osx-x64.zip)，解压后将 `Island.app` 移到「应用程序」。 | 双击或悬停两秒展开，菜单栏可打开设置。 |
 
 - macOS 预览包要求 macOS 14 或更新版本。

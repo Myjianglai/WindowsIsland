@@ -45,16 +45,14 @@ internal sealed class JiraTasksWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
         UseLayoutRounding = true;
-        IslandTheme.Apply(Resources, preferences);
-        SetResourceReference(BackgroundProperty, IslandTheme.BackgroundColor);
-        SetResourceReference(ForegroundProperty, IslandTheme.Ink);
+        IslandTheme.AttachWindow(this, preferences);
         var view = new JiraTasksView(addToTodo);
         Content = view;
         Closed += (_, _) => { view.Close(); _openWindow = null; };
     }
 }
 
-internal sealed class JiraTasksView : DockPanel
+internal sealed partial class JiraTasksView : DockPanel
 {
     private const int PageSize = 50;
     private readonly JiraMultiFilter _project = new("项目", "按项目代号或名称筛选并选择");
@@ -67,7 +65,7 @@ internal sealed class JiraTasksView : DockPanel
     private readonly DatePicker _developmentTo = DateInput();
     private readonly DatePicker _designFrom = DateInput();
     private readonly DatePicker _designTo = DateInput();
-    private readonly TextBlock _totals = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) };
+    private readonly StackPanel _totals = new() { Margin = new Thickness(0, 6, 0, 0) };
     private CancellationTokenSource? _totalsRequest;
     private readonly Button _search = Button("查询", primary: true);
     private readonly Button _refresh = Button("刷新");
@@ -91,7 +89,7 @@ internal sealed class JiraTasksView : DockPanel
     private readonly TextBox _queryName = QueryInput("常用查询名称");
     private readonly ComboBox _savedQueries = QueryChoice("选择常用查询");
     private readonly ComboBox _jiraFavourites = QueryChoice("选择 Jira 收藏");
-    private sealed record SavedQuery(string Name, string Jql);
+    private sealed record SavedQuery(string Name, string Jql, string Category = "未分类", int Uses = 0);
 
     private static string QueryFile(string user) => "jira-saved-" + Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(user.Trim().ToUpperInvariant()))) + ".bin";
@@ -140,8 +138,10 @@ internal sealed class JiraTasksView : DockPanel
             if (name.Length is 0 or > 80) throw new ArgumentException("常用查询名称需为 1–80 个字符。");
             await new JiraClient().ValidateQuery(jql, System.Threading.CancellationToken.None);
             if (Account() != account) throw new InvalidOperationException("Jira 账号已切换，请重试。");
-            var entries = Read(account).Where(item => !item.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                .Append(new(name, jql)).ToArray();
+            var existing=Read(account);
+            var previous=existing.FirstOrDefault(q=>q.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+            var entries = existing.Where(item => item != previous)
+                .Append(new(name, jql, previous?.Category ?? "未分类", previous?.Uses ?? 0)).ToArray();
             if (entries.Length > 30) throw new InvalidOperationException("最多可保存 30 条常用查询。");
             LocalDataStore.WriteProtected(QueryFile(account), entries);
             Reload(account);
@@ -267,13 +267,14 @@ internal sealed class JiraTasksView : DockPanel
         {
             Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative)
         });
-        Margin = new Thickness(embedded ? 0 : 20);
-        var heading = new TextBlock { Text = "Jira 任务列表", FontSize = embedded ? 18 : 24,
+        _standalone = !embedded;
+        var heading = new TextBlock { Text = "Jira 任务列表", FontSize = embedded ? 18 : 19,
             FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         heading.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
         var headingRow = new DockPanel { Margin = new Thickness(0, 0, 0, embedded ? 5 : 14) };
         SetDock(headingRow, Dock.Top);
         Children.Add(headingRow);
+        if (!embedded) BeginDashboard(headingRow, heading);
 
         var fields = new UniformGrid { Columns = 3 };
         _mainFilters = new()
@@ -301,11 +302,24 @@ internal sealed class JiraTasksView : DockPanel
             dates.Children.Add(DateRange("计划开发完成时间", _developmentFrom, _developmentTo));
         if (_rules.GetValueOrDefault("customfield_10302")?.Filter != false)
             dates.Children.Add(DateRange("计划设计完成时间", _designFrom, _designTo));
+        if (!embedded)
+            foreach (StackPanel pair in dates.Children)
+            {
+                var caption = (TextBlock)pair.Children[0];
+                caption.Text = caption.Text.Replace("计划开发完成时间","开发日期").Replace("计划设计完成时间","设计日期");
+                caption.VerticalAlignment = VerticalAlignment.Center;
+                caption.Margin = new Thickness(0,0,10,0);
+                var editor = pair.Children[1];
+                pair.Children.Clear();
+                DockPanel.SetDock(caption,Dock.Left);
+                pair.Children.Add(new DockPanel {Children={caption,editor}});
+                pair.Margin = new Thickness(0,0,8,0);
+            }
         var basicFilters = new StackPanel { Children = { fields, dates } };
         var customQueries = CustomQueries();
         customQueries.Visibility = Visibility.Collapsed;
-        var queryToggle = Button("JQL 与常用查询");
-        queryToggle.MinWidth = 132;
+        var queryToggle = Button(embedded ? "JQL 与常用查询" : "高级 JQL");
+        queryToggle.MinWidth = embedded ? 132 : 92;
         var jqlState = new TextBlock { Text = "查询将使用 JQL", Margin = new Thickness(5, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         jqlState.SetResourceReference(TextBlock.ForegroundProperty, "JiraActionBlue");
@@ -317,7 +331,8 @@ internal sealed class JiraTasksView : DockPanel
         {
             bool advanced = customQueries.Visibility == Visibility.Visible;
             double height = Math.Min(ActualHeight - 255, ActualHeight * (advanced ? .52 : .34));
-            filterArea.MaxHeight = embedded ? 116 : Math.Clamp(height, 64, advanced ? 390 : 225);
+            if (!embedded) height = Math.Min(height, ActualHeight - 404);
+            filterArea.MaxHeight = embedded ? 116 : Math.Clamp(height, 46, advanced ? 390 : 260);
             if (advanced) _jql.MinHeight = Math.Clamp(filterArea.MaxHeight - 36, 64, 148);
         }
         SizeFilterArea();
@@ -326,7 +341,7 @@ internal sealed class JiraTasksView : DockPanel
             bool expand = customQueries.Visibility != Visibility.Visible;
             customQueries.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
             basicFilters.Visibility = expand ? Visibility.Collapsed : Visibility.Visible;
-            queryToggle.Content = expand ? "返回基础筛选" : "JQL 与常用查询";
+            queryToggle.Content = expand ? "返回基础筛选" : embedded ? "JQL 与常用查询" : "高级 JQL";
             SizeFilterArea();
             filterArea.ScrollToTop();
             if (expand)
@@ -351,7 +366,7 @@ internal sealed class JiraTasksView : DockPanel
         filters.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
         DockPanel.SetDock(filters, Dock.Top);
         _refresh.ToolTip = "按当前筛选条件重新查询";
-        var monthlyHours = Button("计算本月工时");
+        var monthlyHours = Button("计算本月工时", !embedded);
         monthlyHours.Click += (_, _) => ShowMonthlyHours();
         var quick = new StackPanel { Orientation = Orientation.Horizontal, Children = { _refresh, monthlyHours } };
         SetDock(quick, Dock.Right);
@@ -377,20 +392,65 @@ internal sealed class JiraTasksView : DockPanel
                 EditingChanged?.Invoke(true);
             };
         }
-        headingRow.Children.Add(heading);
+        if (embedded) headingRow.Children.Add(heading);
+        else
+        {
+            quick.Children.Add(_openIssue);
+            headingRow.Children.Add(_sync);
+            var panel = (StackPanel)filters.Child;
+            panel.Children.Remove(filterActions);
+            filterActions.Margin = new Thickness(0);
+            SetDock(filterActions, Dock.Right);
+            var filterTitle = Command("搜索条件  ⌃",()=>{});
+            filterTitle.HorizontalAlignment=HorizontalAlignment.Left;
+            filterTitle.Background=Brushes.Transparent;
+            filterTitle.BorderBrush=Brushes.Transparent;
+            filterTitle.Padding=new Thickness(2,0,6,0);
+            filterTitle.SetResourceReference(Control.ForegroundProperty,IslandTheme.Ink);
+            filterTitle.Click+=(_,_)=>{
+                bool hide=filterArea.Visibility==Visibility.Visible;
+                filterArea.Visibility=hide?Visibility.Collapsed:Visibility.Visible;
+                filterTitle.Content=hide?"搜索条件  ⌄":"搜索条件  ⌃";
+            };
+            queryToggle.Click+=(_,_)=>{filterArea.Visibility=Visibility.Visible;filterTitle.Content="搜索条件  ⌃";};
+            panel.Children.Insert(0,new DockPanel {Margin=new Thickness(0,0,0,9),Children={filterActions,filterTitle}});
+            _advancedToggle = queryToggle;
+            _filterArea=filterArea;
+            _advancedContent = customQueries;
+            _reset.Content="重置";
+            _search.MinHeight=_reset.MinHeight=queryToggle.MinHeight=filterTitle.MinHeight=29;
+            _search.Padding=_reset.Padding=queryToggle.Padding=new Thickness(11,3,11,3);
+            _refresh.Content=ActionContent("刷新",PanelIcons.Refresh());
+            monthlyHours.Content=ActionContent("计算本月工时",PanelIcons.Page(IslandPage.Calendar));
+            _search.Content=ActionContent("查询",Glyph("M12 7 A5 5 0 1 1 2 7 A5 5 0 1 1 12 7 M11 11 L16 16"));
+        }
         Children.Add(filters);
 
-        var nav = new WrapPanel { Children = { _addTodo, _openIssue, _previous, _next } };
+        var configureTotals = Button("自定义合计");
+        configureTotals.Click += (_, _) => EditTotals();
+        var nav = new WrapPanel { Children = { configureTotals, _addTodo } };
+        if (embedded) nav.Children.Add(_openIssue);
+        nav.Children.Add(_previous);
+        if (!embedded) nav.Children.Add(_pageNumber);
+        nav.Children.Add(_next);
         ToolTipService.SetShowOnDisabled(_addTodo, true);
         DockPanel.SetDock(nav, Dock.Right);
         _feedback.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         _feedback.Margin = new Thickness(0, 0, 12, 0);
-        var pagination = new DockPanel { Children = { nav, _feedback } };
-        var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Children = { pagination, _totals } };
+        var totalsArea=new ScrollViewer { Content = _totals, MaxHeight = 85, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var pagination = new DockPanel { Children = { nav } };
+        var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Children = { pagination } };
+        if (embedded) { pagination.Children.Add(_feedback);footer.Children.Add(totalsArea); }
+        else
+        {
+            _totals.Margin=new Thickness(0);
+            pagination.Children.Add(totalsArea);
+            pagination.SizeChanged+=(_,e)=>SetDock(nav,e.NewSize.Width<800?Dock.Bottom:Dock.Right);
+        }
         DockPanel.SetDock(footer, Dock.Bottom);
         Children.Add(footer);
         ConfigureGrid();
-        Children.Add(_grid);
+        if (embedded) Children.Add(_grid); else FinishDashboard();
 
         Loaded += async (_, _) =>
         {
@@ -441,6 +501,7 @@ internal sealed class JiraTasksView : DockPanel
     public void Close()
     {
         _closed = true;
+        _generation++;
         _totalsRequest?.Cancel();
         ReleaseKeyboard();
     }
@@ -599,11 +660,33 @@ internal sealed class JiraTasksView : DockPanel
         grid.Columns.Add(StatusColumn(Resources["JiraTaskStatusCell"], 112));
         AddColumn("开发工时", nameof(JiraMonthlyHoursRow.Development), new DataGridLength(90), hours: true);
         AddColumn("设计工时", nameof(JiraMonthlyHoursRow.Design), new DataGridLength(90), hours: true);
+        AddColumn("测试工时", nameof(JiraMonthlyHoursRow.Test), new DataGridLength(90), hours: true);
         AddColumn("合计工时", nameof(JiraMonthlyHoursRow.Total), new DataGridLength(90), hours: true);
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12), Children = { inputs, toolbar } };
         SetDock(header, Dock.Top);
-        SetDock(result, Dock.Bottom);
-        var layout = new DockPanel { Margin = new Thickness(16), Children = { header, result, grid } };
+        var totals = new StackPanel();
+        var configure = Button("自定义合计");
+        configure.Margin = new Thickness(12, 0, 0, 0);
+        configure.VerticalAlignment = VerticalAlignment.Center;
+        SetDock(configure, Dock.Right);
+        var summary = new DockPanel { Children = { configure, new ScrollViewer { Content = totals,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 108, VerticalAlignment = VerticalAlignment.Center } } };
+        var footer = new Border { Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+            Child = new StackPanel { Children = { summary, result } } };
+        footer.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
+        footer.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+        var resultStyle = new Style(typeof(TextBlock));
+        var hideEmpty = new Trigger { Property = TextBlock.TextProperty, Value = "" };
+        hideEmpty.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed));
+        resultStyle.Triggers.Add(hideEmpty);
+        result.Style = resultStyle;
+        SetDock(footer, Dock.Bottom);
+        header.Margin = new Thickness(0);
+        var inputScroll = new ScrollViewer { Content = header, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0,0,0,12) };
+        SetDock(inputScroll, Dock.Top);
+        var layout = new DockPanel { Margin = new Thickness(16), Children = { inputScroll, footer, grid } };
+        layout.SizeChanged += (_, e) => inputScroll.MaxHeight = Math.Max(84, e.NewSize.Height * .46);
         var owner = Window.GetWindow(this);
         var dialog = new Window
         {
@@ -617,10 +700,49 @@ internal sealed class JiraTasksView : DockPanel
         {
             Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative)
         });
-        IslandTheme.Apply(dialog.Resources, IslandPreferences.Load());
-        dialog.SetResourceReference(Control.BackgroundProperty, IslandTheme.BackgroundColor);
-        dialog.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
+        IslandTheme.AttachWindow(dialog, IslandPreferences.Load());
 
+        var file = _username is { Length: > 0 } user ? "monthly-" + QueryFile(user) : null;
+        MonthlyTotalRule[] rules = [MonthlyTotalRule.Default];
+        try
+        {
+            if (file != null && LocalDataStore.ReadProtected<MonthlyTotalRule[]>(file) is { Length: > 0 } saved)
+                rules = saved;
+        }
+        catch (Exception) { result.Text = "无法加载月度合计设置，已使用默认项目。"; }
+        void RenderTotals()
+        {
+            totals.Children.Clear();
+            if (grid.ItemsSource is not JiraMonthlyHoursRow[] rows)
+            {
+                totals.Children.Add(DashboardText("计算后显示工时合计"));
+                return;
+            }
+            for (int i = 0; i < rules.Length; i++)
+            {
+                var rule = rules[i];
+                var line = new WrapPanel();
+                if (rules.Length > 1 || rule.Name.Length > 0 || rule.Types.Length > 0 || rule.Statuses.Length > 0)
+                {
+                    var name = DashboardText(rule.Name.Length > 0 ? rule.Name : $"分组 {i + 1}", 13, true);
+                    name.Margin = new Thickness(0, 5, 12, 5);
+                    name.ToolTip = $"类型：{(rule.Types.Length > 0 ? rule.Types : "全部")} · 状态：{(rule.Statuses.Length > 0 ? rule.Statuses : "全部")}";
+                    line.Children.Add(name);
+                }
+                foreach (var value in rule.Calculate(rows)) line.Children.Add(TotalBadge(value));
+                totals.Children.Add(line);
+            }
+        }
+        RenderTotals();
+        configure.Click += (_, _) =>
+        {
+            if (file == null) { result.Text = "请先登录 Jira 再设置合计。"; return; }
+            if (EditMonthlyTotals(dialog, file, rules) is { } updated)
+            {
+                rules = updated;
+                RenderTotals();
+            }
+        };
         var today = DateTime.Today;
         var month = new DateTime(today.Year, today.Month, 1);
         from.SelectedDate = month.AddMonths(-1).AddDays(25);
@@ -655,6 +777,7 @@ internal sealed class JiraTasksView : DockPanel
             }
             inputs.IsEnabled = calculate.IsEnabled = false;
             grid.ItemsSource = null;
+            totals.Children.Clear();
             result.Text = "正在从 Jira 计算工时…";
             try
             {
@@ -662,9 +785,8 @@ internal sealed class JiraTasksView : DockPanel
                     projects.Values, types.Values, statuses.Values, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 grid.ItemsSource = rows;
-                decimal development = rows.Sum(row => row.Development ?? 0);
-                decimal design = rows.Sum(row => row.Design ?? 0);
-                result.Text = $"{rows.Length} 张单据 · 计划开发 {development:G29} 小时 · 计划设计 {design:G29} 小时 · 合计 {development + design:G29} 小时";
+                result.Text = rows.Length == 0 ? "没有符合条件的单据。" : "";
+                RenderTotals();
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception ex) { result.Text = $"工时计算失败。{ex.Message}"; }
@@ -692,6 +814,7 @@ internal sealed class JiraTasksView : DockPanel
         {
             grid.ItemsSource = null;
             result.Text = "";
+            RenderTotals();
         }
 
         void AddColumn(string title, string property, DataGridLength width, bool hours = false)
@@ -700,6 +823,109 @@ internal sealed class JiraTasksView : DockPanel
             if (hours) binding.StringFormat = "G29";
             grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = width });
         }
+    }
+
+    private static MonthlyTotalRule[]? EditMonthlyTotals(Window owner, string file, MonthlyTotalRule[] current)
+    {
+        var window = new Window
+        {
+            Owner = owner, Title = "本月工时 · 自定义合计", Width = 654, Height = Math.Min(current.Length > 1 ? 660 : 455, SystemParameters.WorkArea.Height),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, MinWidth = 470, MinHeight = 360,
+            FontFamily = owner.FontFamily, ShowInTaskbar = false, UseLayoutRounding = true
+        };
+        window.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative) });
+        IslandTheme.AttachWindow(window, IslandPreferences.Load());
+        var body = new DockPanel { Margin = new Thickness(20) };
+        window.Content = body;
+        var add = Button("＋ 添加分组");
+        SetDock(add, Dock.Right);
+        var hint = DashboardText("按本次计算结果分组。组内类型和状态同时生效，多个值用逗号分隔，留空不限。", 12);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.Margin = new Thickness(0, 6, 0, 14);
+        var header = new StackPanel { Children = {
+            new DockPanel { Children = { add, DashboardText("月度合计规则", 18, true) } }, hint } };
+        SetDock(header, Dock.Top);
+        body.Children.Add(header);
+        var reset = Button("恢复默认");
+        var cancel = Button("取消");
+        cancel.IsCancel = true;
+        var save = Button("保存并应用", true);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { cancel, save } };
+        SetDock(actions, Dock.Right);
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        var error = DashboardText("");
+        error.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Alert);
+        error.TextWrapping = TextWrapping.Wrap;
+        var footer = new StackPanel { Margin = new Thickness(0, 12, 0, 0),
+            Children = { error, new DockPanel { Children = { actions, reset } } } };
+        SetDock(footer, Dock.Bottom);
+        body.Children.Add(footer);
+        var list = new StackPanel();
+        var scroll = Scroll(list);
+        body.Children.Add(scroll);
+        var readers = new List<Func<MonthlyTotalRule>>();
+        void Add(MonthlyTotalRule rule)
+        {
+            var name = QueryInput("分组名称（可选）");
+            name.MaxLength = 40;
+            name.Text = rule.Name;
+            var types = QueryInput("例：开发，Sub-开发");
+            types.Text = rule.Types;
+            var statuses = QueryInput("例：测试完成，关闭");
+            statuses.Text = rule.Statuses;
+            var remove = Button("删除");
+            remove.Margin = new Thickness(10, 0, 0, 0);
+            SetDock(remove, Dock.Right);
+            var fields = new UniformGrid { Columns = 5, Margin = new Thickness(-3, 8, -3, 0) };
+            foreach (var label in MonthlyTotalRule.Labels)
+            {
+                var chip = new CheckBox { Content = label, IsChecked = rule.Fields.Contains(label) };
+                chip.SetResourceReference(StyleProperty, "JiraTotalField");
+                fields.Children.Add(chip);
+            }
+            MonthlyTotalRule Read() => new(name.Text.Trim(), types.Text.Trim(), statuses.Text.Trim(),
+                fields.Children.OfType<CheckBox>().Where(x => x.IsChecked == true).Select(x => (string)x.Content).ToArray());
+            readers.Add(Read);
+            types.Margin = statuses.Margin = new Thickness(0, 5, 0, 0);
+            var conditions = new UniformGrid { Columns = 2, Margin = new Thickness(0, 12, 0, 12),
+                Children = { new StackPanel { Margin = new Thickness(0,0,6,0), Children = { DashboardText("任务类型"), types } },
+                    new StackPanel { Margin = new Thickness(6,0,0,0), Children = { DashboardText("任务状态"), statuses } } } };
+            var explanation = DashboardText("合计工时包含开发、设计和测试，隐藏分项不改变总数。", 12);
+            explanation.Margin = new Thickness(0, 7, 0, 0);
+            var card = Card(new StackPanel { Children = {
+                new DockPanel { Children = { remove, name } }, conditions, DashboardText("显示字段", 13, true), fields,
+                explanation } });
+            card.Margin = new Thickness(0, 0, 6, 10);
+            list.Children.Add(card);
+            remove.Click += (_, _) =>
+            {
+                if (readers.Count == 1) { error.Text = "请至少保留一组。"; return; }
+                readers.Remove(Read);
+                list.Children.Remove(card);
+                error.Text = "";
+            };
+        }
+        foreach (var rule in current) Add(rule);
+        add.Click += (_, _) =>
+        {
+            Add(MonthlyTotalRule.Default);
+            error.Text = "";
+            if (window.WindowState == WindowState.Normal)
+                window.Height = Math.Max(window.Height, Math.Min(660, SystemParameters.WorkArea.Bottom - window.Top));
+            scroll.ScrollToEnd();
+        };
+        reset.Click += (_, _) => { readers.Clear(); list.Children.Clear(); Add(MonthlyTotalRule.Default); error.Text = ""; };
+        MonthlyTotalRule[]? updated = null;
+        save.Click += (_, _) =>
+        {
+            var rules = readers.Select(read => read()).ToArray();
+            if (rules.Any(r => r.Fields.Length == 0)) { error.Text = "每组至少选择一个显示字段。"; return; }
+            try { LocalDataStore.WriteProtected(file, rules); }
+            catch (Exception) { error.Text = "保存失败，请检查本地存储权限。"; return; }
+            updated = rules;
+            window.DialogResult = true;
+        };
+        return window.ShowDialog() == true ? updated : null;
     }
 
     private void BindUserOptions(JiraMultiFilter control, string field)
@@ -839,6 +1065,8 @@ internal sealed class JiraTasksView : DockPanel
         jql ??= basic?.ToJql();
         if (_busy || jql is null) return;
         _busy = true;
+        _sync.Text = "●  同步中";
+        _sync.SetResourceReference(TextBlock.ForegroundProperty,IslandTheme.Muted);
         _feedback.Text = "正在查询 Jira…";
         UpdateButtons();
         try
@@ -856,6 +1084,7 @@ internal sealed class JiraTasksView : DockPanel
             _startAt = offset;
             _total = page.Total;
             _grid.ItemsSource = page.Tasks;
+            if (_standalone) ShowDashboardPage(page.Tasks, offset);
             _feedback.Text = page.Tasks.Length == 0 ? "没有符合条件的任务单。"
                 : $"第 {offset + 1}–{offset + page.Tasks.Length} 条 · 共 {_total} 条";
             if (basic is not null && _username is not null)
@@ -867,9 +1096,143 @@ internal sealed class JiraTasksView : DockPanel
         }
         catch (Exception ex)
         {
+            _sync.Text = "●  同步失败";
+            _sync.SetResourceReference(TextBlock.ForegroundProperty,IslandTheme.Alert);
             _feedback.Text = $"查询失败。{ex.Message}";
         }
         finally { _busy = false; UpdateButtons(); }
+    }
+
+    private void EditTotals()
+    {
+        if (_username is not { } account) { _feedback.Text = "请先登录 Jira。"; return; }
+        var dialog = CreateTotalsDialog(account, IslandPreferences.Load());
+        dialog.Owner = Window.GetWindow(this);
+        if (dialog.ShowDialog() == true && _appliedJql is { } applied && !_closed)
+            _ = UpdateTotals(new JiraClient(), applied, _total);
+    }
+
+    internal static Window CreateTotalsDialog(string account, IslandPreferences preferences)
+    {
+        var dialog = new Window
+        {
+            Title = "自定义合计", WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 676, Height = Math.Min(484, SystemParameters.WorkArea.Height), MinWidth = 488, MinHeight = 380,
+            ShowInTaskbar = false, FontSize = 13, FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), UseLayoutRounding = true
+        };
+        dialog.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative) });
+        IslandTheme.AttachWindow(dialog, preferences);
+        var body = new DockPanel { Margin = new Thickness(22,18,22,18) };
+        dialog.Content = body;
+        var add = Button("＋ 添加分组");
+        add.Margin = new Thickness(8,0,0,0);
+        add.VerticalAlignment = VerticalAlignment.Center;
+        SetDock(add, Dock.Right);
+        var heading = ExpandedTabs.Label("合计规则", 20);
+        heading.FontWeight = FontWeights.SemiBold;
+        var hint = ExpandedTabs.Label("统计当前筛选的全部页，每组可单独限定范围。", 12, IslandTheme.Muted);
+        hint.Margin = new Thickness(0,5,0,0);
+        hint.TextWrapping = TextWrapping.Wrap;
+        var header = new DockPanel { Margin = new Thickness(0,0,0,16),
+            Children = { add, new StackPanel { Children = { heading, hint } } } };
+        SetDock(header, Dock.Top);
+        body.Children.Add(header);
+        var reset = Button("恢复默认");
+        reset.SetResourceReference(StyleProperty, "JiraFormAction");
+        var save = Button("保存并计算", true);
+        save.Margin = new Thickness(0);
+        var cancel = Button("取消");
+        cancel.IsCancel = true;
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(0,0,0,8) };
+        error.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Alert);
+        void ShowError(string message) { error.Text = message; error.Visibility = Visibility.Visible; }
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { cancel, save } };
+        SetDock(actions, Dock.Right);
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        var footer = new StackPanel { Margin = new Thickness(0,14,0,0), Children = { error,
+            new DockPanel { Children = { actions, reset } } } };
+        SetDock(footer, Dock.Bottom);
+        body.Children.Add(footer);
+        var list = new StackPanel();
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        body.Children.Add(scroll);
+        var badges = new List<TextBlock>();
+        var readers = new List<Func<JiraTotalGroup>>();
+        void AddGroup(JiraTotalGroup group)
+        {
+            var panel = new StackPanel();
+            var card = new Border { Child = panel, CornerRadius = new CornerRadius(14), Padding = new Thickness(18),
+                BorderThickness = new Thickness(1), Margin = new Thickness(0,0,4,10) };
+            card.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
+            card.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+            var badge = ExpandedTabs.Label($"{badges.Count+1:00}", 13, "JiraActionBlue");
+            badge.FontWeight = FontWeights.Bold;
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            badges.Add(badge);
+            var name = new TextBox { Text = group.Name, Tag = "分组名称（可选）", MaxLength = 30, Margin = new Thickness(12,0,8,0) };
+            var condition = new TextBox { Text = group.Condition, Tag = "留空统计全部，例：status = Closed", MinHeight = 50,
+                MaxHeight = 110, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            foreach (var input in new[] { name, condition }) input.SetResourceReference(StyleProperty, "JiraFormInput");
+            AutomationProperties.SetName(name, "分组名称");
+            AutomationProperties.SetName(condition, "附加 JQL 条件");
+            var remove = Button("删除");
+            remove.SetResourceReference(StyleProperty, "JiraFormAction");
+            remove.SetResourceReference(Control.ForegroundProperty, IslandTheme.Muted);
+            remove.Margin = new Thickness(0);
+            SetDock(remove, Dock.Right);
+            panel.Children.Add(new DockPanel { Children = { badge, remove, name } });
+            var filterLabel = ExpandedTabs.Label("附加条件 · JQL", 12, IslandTheme.Muted);
+            filterLabel.Margin = new Thickness(0,14,0,6);
+            panel.Children.Add(filterLabel);
+            panel.Children.Add(condition);
+            var count = ExpandedTabs.Label("", 12, "JiraActionBlue");
+            SetDock(count, Dock.Right);
+            panel.Children.Add(new DockPanel { Margin = new Thickness(0,16,0,6),
+                Children = { count, ExpandedTabs.Label("展示字段", 13) } });
+            var fields = new UniformGrid { Columns = 4, Margin = new Thickness(-3,0,-3,-3) };
+            var boxes = JiraTotalGroup.Labels.Select((label,index) => new CheckBox { Content = label,
+                IsChecked = group.Fields.Contains(JiraTotalGroup.Keys[index]) }).ToArray();
+            void UpdateCount() => count.Text = $"已选 {boxes.Count(box => box.IsChecked == true)} / {boxes.Length}";
+            foreach (var box in boxes.Take(3).Append(boxes[^1]).Concat(boxes.Skip(3).Take(3)))
+            {
+                box.SetResourceReference(StyleProperty, "JiraTotalField");
+                box.Click += (_, _) => UpdateCount();
+                fields.Children.Add(box);
+            }
+            UpdateCount();
+            panel.Children.Add(fields);
+            list.Children.Add(card);
+            dialog.Height = Math.Min(SystemParameters.WorkArea.Height, list.Children.Count > 1 ? 770 : 484);
+            JiraTotalGroup Read() => new(name.Text.Trim(), condition.Text.Trim(),
+                JiraTotalGroup.Keys.Where((_,index) => boxes[index].IsChecked == true).ToArray());
+            readers.Add(Read);
+            remove.Click += (_, _) => { list.Children.Remove(card); readers.Remove(Read);
+                badges.Remove(badge);
+                for (int i = 0; i < badges.Count; i++) badges[i].Text = $"{i+1:00}";
+                if (readers.Count == 0) AddGroup(new("", "", [])); };
+        }
+        void Populate(JiraTotalGroup[] groups)
+        {
+            badges.Clear();
+            readers.Clear();
+            list.Children.Clear();
+            foreach (var group in groups) AddGroup(group);
+        }
+        try { Populate(JiraTotalGroup.Load(account)); }
+        catch (Exception) { Populate(JiraTotalGroup.Defaults); ShowError("读取配置失败，已载入默认值。"); }
+        add.Click += (_, _) => { AddGroup(new("", "", ["count"])); scroll.ScrollToEnd(); };
+        reset.Click += (_, _) => Populate(JiraTotalGroup.Defaults);
+        cancel.Click += (_, _) => dialog.Close();
+        save.Click += (_, _) =>
+        {
+            try
+            {
+                JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray());
+                dialog.DialogResult = true;
+            }
+            catch (Exception ex) { ShowError(ex.Message); }
+        };
+        return dialog;
     }
 
     private async Task UpdateTotals(JiraClient client, string jql, int count)
@@ -877,21 +1240,51 @@ internal sealed class JiraTasksView : DockPanel
         _totalsRequest?.Cancel();
         using var request = new CancellationTokenSource();
         _totalsRequest = request;
-        _totals.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
-        _totals.Text = "正在计算全部筛选结果的工时…";
+        _totals.Children.Clear();
+        if (_standalone) SetMetrics(null);
+        else _totals.Children.Add(ExpandedTabs.Label("正在计算合计…", 12, IslandTheme.Muted));
         try
         {
-            var total = count == 0 ? new JiraTaskTotals(0, 0) : await client.TaskTotals(jql, request.Token);
+            var groups = _username is null ? JiraTotalGroup.Defaults : JiraTotalGroup.Load(_username);
+            bool custom = groups.Length != 1 || groups[0].Name.Length > 0 || groups[0].Condition.Length > 0 ||
+                !groups[0].Fields.SequenceEqual(JiraTotalGroup.Defaults[0].Fields);
+            JiraTotalGroup[] requested = _standalone && custom ? [..groups, JiraTotalGroup.Defaults[0]] : groups;
+            var total = await client.TaskTotals(jql, requested, count == 0, request.Token);
             if (!request.IsCancellationRequested)
             {
-                _totals.SetResourceReference(TextBlock.ForegroundProperty, "JiraPositiveText");
-                _totals.Text = $"全部结果合计 · 计划开发 {total.Development:0.##} 小时 · 计划设计 {total.Design:0.##} 小时";
+                _totals.Children.Clear();
+                if (_standalone) SetMetrics(total[^1]);
+                foreach (var line in _standalone && custom ? total.Take(groups.Length) : total.AsEnumerable())
+                {
+                    var row = new WrapPanel { Margin = new Thickness(0,2,0,2) };
+                    var title = ExpandedTabs.Label(line.Title, 13);
+                    title.FontWeight = FontWeights.SemiBold;
+                    title.Margin = new Thickness(0,4,18,4);
+                    if (custom || !_standalone) row.Children.Add(title);
+                    if (line.Error != null) row.Children.Add(ExpandedTabs.Label(line.Error, 12, IslandTheme.Alert));
+                    foreach (var value in line.Values)
+                    {
+                        if (_standalone) { row.Children.Add(TotalBadge(value)); continue; }
+                        var number = ExpandedTabs.Label($"{value.Number:0.##} {value.Unit}", 14, "JiraActionBlue");
+                        number.FontWeight = FontWeights.SemiBold;
+                        number.Margin = new Thickness(6,0,18,0);
+                        var label = ExpandedTabs.Label(value.Label, 12, IslandTheme.Muted);
+                        label.VerticalAlignment = VerticalAlignment.Center;
+                        row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,3,0,3), Children = { label, number } });
+                    }
+                    _totals.Children.Add(row);
+                }
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (!request.IsCancellationRequested) _totals.Text = "工时合计加载失败，重新查询可重试。";
+            if (!request.IsCancellationRequested)
+            {
+                _totals.Children.Clear();
+                if (_standalone) SetMetrics(new JiraTotalLine("", [], "合计加载失败"));
+                _totals.Children.Add(ExpandedTabs.Label("合计加载失败，重新查询可重试。", 12, IslandTheme.Alert));
+            }
         }
         finally
         {
@@ -1027,7 +1420,15 @@ internal sealed class JiraTasksView : DockPanel
                 _grid.Columns.Add(StatusColumn(Resources["JiraTaskStatusCell"], width, fallback));
                 return;
             }
-            _grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = new DataGridLength(width), ElementStyle = cells });
+            var style=cells;
+            if (_standalone && member == nameof(JiraTaskRow.Key))
+            {
+                style=new Style(typeof(TextBlock),cells);
+                style.Setters.Add(new Setter(TextBlock.ForegroundProperty,new DynamicResourceExtension("JiraActionBlue")));
+                style.Setters.Add(new Setter(TextBlock.FontWeightProperty,FontWeights.SemiBold));
+            }
+            if (_standalone && title.EndsWith("工时")) { title=title[..^2];width=75; }
+            _grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = new DataGridLength(width), ElementStyle = style });
         }
     }
 

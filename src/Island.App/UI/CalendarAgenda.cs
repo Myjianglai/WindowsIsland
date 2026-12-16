@@ -39,6 +39,8 @@ internal sealed class CalendarAgenda : Grid
     private DateTime _nextRefresh;
     private AgendaEvent[] _reminders = [];
     private DateTime _nextEvaluation;
+    internal string? Upcoming => _reminders.FirstOrDefault(e=>!e.AllDay && !e.Declined && e.End>DateTime.Now &&
+        e.Start<=DateTime.Now.AddHours(1))?.Title;
 
     public CalendarAgenda(Func<DateTime, TodoItem[]> todos, Func<DateTime, bool> hasTodo,
         Func<DateTime, string, bool> newTodo, Func<TodoItem, DateTime, FrameworkElement> todoRow, Action settings)

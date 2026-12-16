@@ -176,7 +176,7 @@
     <Setter Property="Padding" Value="10,5" />
     <Setter Property="Background" Value="{DynamicResource IslandMessageCard}" />
     <Setter Property="Foreground" Value="{DynamicResource IslandInk}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" />
     <Setter Property="CaretBrush" Value="{DynamicResource IslandInk}" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Template">
@@ -208,7 +208,7 @@
   <Style x:Key="JiraFormChoice" TargetType="ComboBox" BasedOn="{StaticResource JiraComboBoxStyle}">
     <Setter Property="MinHeight" Value="36" />
     <Setter Property="Background" Value="{DynamicResource IslandMessageCard}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" />
   </Style>
   <Style x:Key="JiraFormAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="Padding" Value="13,6" />
@@ -293,7 +293,7 @@
   <Style x:Key="JiraFormDate" TargetType="DatePicker" BasedOn="{StaticResource {x:Type DatePicker}}">
     <Setter Property="MinHeight" Value="36" />
     <Setter Property="Background" Value="{DynamicResource IslandMessageCard}" />
-    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="{DynamicResource IslandEdge}" />
   </Style>
   <DataTemplate x:Key="JiraTaskStatusCell">
     <Border x:Name="Pill" CornerRadius="10" Padding="8,2" Margin="7,0,2,0"
@@ -318,4 +318,36 @@
       </DataTrigger>
     </DataTemplate.Triggers>
   </DataTemplate>
+  <Style x:Key="JiraTotalField" TargetType="CheckBox">
+    <Setter Property="Foreground" Value="{DynamicResource IslandMuted}" />
+    <Setter Property="Margin" Value="3" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="Chip" Height="36" CornerRadius="8" Background="{DynamicResource IslandBackgroundColor}"
+                  BorderBrush="{DynamicResource IslandEdge}" BorderThickness="1">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <TextBlock x:Name="Mark" Text="＋" Margin="0,0,6,0" />
+              <ContentPresenter VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="Foreground" Value="{DynamicResource JiraActionBlue}" />
+              <Setter Property="FontWeight" Value="SemiBold" />
+              <Setter TargetName="Chip" Property="Background" Value="#185BBBE5" />
+              <Setter TargetName="Chip" Property="BorderBrush" Value="#804299BA" />
+              <Setter TargetName="Mark" Property="Text" Value="✓" />
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource JiraActionBlue}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource IslandInk}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

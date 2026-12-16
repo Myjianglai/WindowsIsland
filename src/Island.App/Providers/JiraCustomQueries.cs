@@ -46,8 +46,8 @@ internal static class JiraFilterReference
 
 internal sealed record JiraHourMetric(string Id,string Name,string Jql,string Field="customfield_10110",bool ShowInCompact=true)
 {
-    public static readonly string[] Fields={"customfield_10110","customfield_10106","customfield_10300","count","customfield_10301"};
-    public static readonly string[] FieldNames={"计划开发工时","实际开发工时","计划设计工时","任务数量","实际设计工时"};
+    public static readonly string[] Fields={"customfield_10110","customfield_10106","customfield_10300","count","customfield_10301","customfield_10200"};
+    public static readonly string[] FieldNames={"计划开发工时","实际开发工时","计划设计工时","任务数量","实际设计工时","计划测试工时"};
     public override string ToString()=>Name;
 }
 
@@ -83,5 +83,68 @@ internal static class JiraQueryText
         if(string.IsNullOrWhiteSpace(jql))throw new ArgumentException("请填写 JQL 查询条件。");
         if(jql.Length>12000)throw new ArgumentException("JQL 过长，请缩短查询条件。");
         return jql.Trim();
+    }
+}
+
+internal sealed record JiraTotalValue(string Label, decimal Number, string Unit);
+internal sealed record JiraTotalLine(string Title, JiraTotalValue[] Values, string? Error);
+
+internal sealed record JiraTotalGroup(string Name, string Condition, string[] Fields)
+{
+    public static readonly string[] Keys = ["customfield_10110", "customfield_10300", "customfield_10200",
+        "customfield_10106", "customfield_10301", "customfield_10107", "count"];
+    public static readonly string[] Labels = ["计划开发", "计划设计", "计划测试", "实际开发", "实际设计", "实际测试", "任务数"];
+    public static JiraTotalGroup[] Defaults => [new("", "", Keys[..3])];
+
+    private static string FileName(string account) => "jira-task-totals-" +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account.ToUpperInvariant()))) + ".json";
+
+    public static JiraTotalGroup[] Load(string account) =>
+        Island.App.Persistence.LocalDataStore.ReadProtected<JiraTotalGroup[]>(FileName(account)) ?? Defaults;
+
+    public static void Save(string account, JiraTotalGroup[] groups)
+    {
+        Validate(groups);
+        Island.App.Persistence.LocalDataStore.WriteProtected(FileName(account), groups);
+    }
+
+    public static void Validate(JiraTotalGroup[] groups)
+    {
+        if (groups.Length == 0) throw new ArgumentException("请至少保留一组合计。");
+        foreach (var group in groups)
+        {
+            if (group.Fields.Length == 0 || group.Fields.Except(Keys).Any()) throw new ArgumentException("每组至少选择一个合计字段。");
+            if (group.Condition.Length > 0) Combine("project = X", group.Condition);
+        }
+    }
+
+    // Keep ORDER BY outside the combined predicate, ignoring quoted text.
+    private static int SortIndex(string query)
+    {
+        char quote = '\0';
+        for (int i = 0; i < query.Length; i++)
+        {
+            char c = query[i];
+            if (c == '\\') { i++; continue; }
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '"' or '\'') { quote = c; continue; }
+            if ((i == 0 || char.IsWhiteSpace(query[i-1]) || query[i-1] == ')') &&
+                query.AsSpan(i).StartsWith("order", StringComparison.OrdinalIgnoreCase) &&
+                System.Text.RegularExpressions.Regex.IsMatch(query[i..], @"^order\s+by\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return i;
+        }
+        if (quote != '\0') throw new ArgumentException("请检查 JQL 引号是否成对。");
+        return query.Length;
+    }
+
+    public static string Combine(string query, string condition)
+    {
+        query = JiraQueryText.Validate(query);
+        if (string.IsNullOrWhiteSpace(condition)) return query;
+        condition = condition.Trim();
+        if (SortIndex(condition) < condition.Length) throw new ArgumentException("附加条件请去掉 ORDER BY 排序。");
+        int sort = SortIndex(query);
+        var filter = query[..sort].Trim();
+        return JiraQueryText.Validate((filter.Length == 0 ? "" : $"({filter}) AND ") + $"({condition}) " + query[sort..]);
     }
 }

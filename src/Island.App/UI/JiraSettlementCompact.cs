@@ -20,6 +20,7 @@ internal sealed partial class IslandWindow
     private JiraSettlementSnapshot? _settlementHours;
     private string? _settlementUser;
     private bool _settlementFailed;
+    private bool _homeHoursFailed;
     private JiraCompactQuerySettings? _customHoursSettings;
     private JiraCompactHours? _customHours;
     private long _lastRotation;
@@ -41,19 +42,20 @@ internal sealed partial class IslandWindow
         _settlementHours = null;
         _customHoursSettings = null;
         _customHours = null;
-        _settlementFailed = false;
+        _homeHoursFailed = _settlementFailed = false;
         _nextSettlementRefresh = default;
         RefreshCompact();
         _ = RefreshSettlementAsync();
     }
 
-    private async Task RefreshSettlementAsync()
+    private async Task RefreshSettlementAsync(bool manual = false)
     {
-        if (_settlementRefreshing || DateTimeOffset.Now < _nextSettlementRefresh || _settlementLifetime.IsCancellationRequested)
+        if (_settlementRefreshing || _settlementLifetime.IsCancellationRequested || (!manual && DateTimeOffset.Now < _nextSettlementRefresh))
             return;
 
         _settlementRefreshing = true;
-        _nextSettlementRefresh = DateTimeOffset.Now.AddMinutes(1);
+        // 手动刷新只查三段式工时，不能推迟自定义工时的周期同步。
+        if (!manual) _nextSettlementRefresh = DateTimeOffset.Now.AddMinutes(1);
         int revision = _settlementRevision;
         try
         {
@@ -61,44 +63,63 @@ internal sealed partial class IslandWindow
             _settlementUser = credentials?.Username;
             var settings = credentials is null ? null : JiraSettlementSettings.Load(credentials.Username);
             _compactSettlement = settings;
+            UpdateHomeHours();
             _customHoursSettings = credentials is null ? null : JiraCompactQuerySettings.Load(credentials.Username);
             RefreshCompact();
             if (credentials is null) return;
-            if (_preferences.CompactJiraSettlement != true)
+            if (!manual && _preferences.CompactJiraSettlement != true)
             {
                 if (_customHoursSettings is { Query.Items: { } items } custom && items.Any(item => item.ShowInCompact))
                 {
-                    var hours = await new JiraClient(credentials).CompactQueryHours(credentials.Username, DateTime.Now,
-                        custom.Query, _settlementLifetime.Token);
-                    if (revision == _settlementRevision)
+                    try
                     {
+                        var hours = await new JiraClient(credentials).CompactQueryHours(credentials.Username, DateTime.Now,
+                            custom.Query, _settlementLifetime.Token);
+                        if (revision != _settlementRevision) return;
                         _customHours = hours;
                         _settlementFailed = false;
                     }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        if (revision != _settlementRevision) return;
+                        _settlementFailed = true;
+                    }
                 }
-                return;
             }
             if (settings?.Options is not { Role: not null } options) return;
             var period = JiraSettlementPeriod.At(DateTime.Now);
             var snapshot = await new JiraClient(credentials).SettlementHours(credentials.Username, options, period, _settlementLifetime.Token);
             if (revision != _settlementRevision) return;
             _settlementHours = snapshot;
-            _settlementFailed = false;
+            _homeHoursFailed = false;
+            if (_preferences.CompactJiraSettlement == true) _settlementFailed = false;
         }
         catch (OperationCanceledException) when (_settlementLifetime.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (revision == _settlementRevision) _settlementFailed = true;
+            if (revision == _settlementRevision)
+            {
+                _homeHoursFailed = true;
+                if (_preferences.CompactJiraSettlement == true) _settlementFailed = true;
+            }
         }
         finally
         {
             _settlementRefreshing = false;
             if (!_settlementLifetime.IsCancellationRequested)
             {
+                UpdateHomeHours();
                 RefreshCompact();
                 if (revision != _settlementRevision) _ = RefreshSettlementAsync();
             }
         }
+    }
+
+    private void UpdateHomeHours()
+    {
+        var period = JiraSettlementPeriod.At(DateTime.Now);
+        _tabs.ShowHomeHours(JiraHomeHours.Create(_settlementUser, _compactSettlement?.Options, period,
+            _compactSettlement?.RestDays.GetValueOrDefault(period.Key) ?? 0, _settlementHours, _homeHoursFailed));
     }
 
     private StackPanel? BuildCustomHoursPreview()

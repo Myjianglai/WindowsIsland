@@ -28,7 +28,7 @@ internal readonly record struct IslandMotionTiming(int Width, int Height, int Ra
 
     public static DoubleAnimationBase Dimension(double current, double target, int duration, double rebound)
     {
-        if (rebound <= 0 || Math.Abs(target - current) < 35)
+        if (rebound <= 0 || Math.Abs(target - current) < (current == 1 && target < 3 ? .1 : 35))
             return new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(duration))
             { FillBehavior = FillBehavior.Stop, EasingFunction = Ease() };
         var over = target + Math.Sign(target - current) * rebound;

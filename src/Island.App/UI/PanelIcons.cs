@@ -70,6 +70,7 @@ internal static class PanelIcons
         return icon;
     }
 
+    public static Path Collapse() => Draw("M2,3 H16 M4,12 L9,7 L14,12 M9,7 V16");
     public static Path Refresh() => Draw("M15,7 A6,6 0 0 0 4,5 L2,7 M2,3 V7 H6 M3,11 A6,6 0 0 0 14,13 L16,11 M16,15 V11 H12");
 
     public static Path Settings() => Draw("M7,2 H11 L12,5 L15,5 L17,8 L15,10 L15,13 L12,14 L11,17 H7 L6,14 L3,13 L3,10 L1,8 L3,5 H6 Z M11.5,9 A2.5,2.5 0 1 1 6.5,9 A2.5,2.5 0 1 1 11.5,9");

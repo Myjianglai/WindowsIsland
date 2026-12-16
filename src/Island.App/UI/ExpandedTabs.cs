@@ -21,6 +21,7 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly Border _page = new();
     private readonly SystemDashboard _home = new();
     private readonly IslandHome _dashboard;
+    internal void ShowHomeHours(JiraHomeHours hours) => _dashboard.ShowHours(hours);
     private readonly CalendarAgenda _calendar;
     private readonly ScrollViewer _music = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -33,6 +34,8 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly FileShelf _shelf = new();
     private readonly TodoView _todo = new();
     private readonly JiraCreateView _jira = new();
+    private readonly Border _jiraHost = new();
+    private Window? _createWindow;
     private readonly DailyToolsPage _tools = new();
     private readonly ContentControl _jiraTasksPage = new()
     {
@@ -61,6 +64,17 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly TextBlock _nextLyric = Label("", 13, Muted);
     private readonly TextBlock _time = Label("", 11);
     private readonly TextBlock _remainingTime = Label("", 11, Muted);
+    private readonly Button _minimize = IconButton("收起灵动岛", PanelIcons.Collapse());
+    internal void SetCollapseEdge(DockEdge edge)
+    {
+        var icon = (FrameworkElement)_minimize.Content;
+        icon.RenderTransformOrigin = new Point(.5, .5);
+        icon.RenderTransform = new RotateTransform(edge switch
+        {
+            DockEdge.Left => -90, DockEdge.Right => 90, DockEdge.Bottom => 180, _ => 0
+        });
+    }
+
     private readonly Button _compactLyricButton = MakeFlatButton("歌词上岛");
     private readonly WrapPanel _controls = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
@@ -174,7 +188,9 @@ internal sealed class ExpandedTabs : DockPanel
         AddPage(IslandPage.Shelf, _shelfPage);
         AddPage(IslandPage.Todo, _todo);
         AddPage(IslandPage.Calendar, _calendar);
-        AddPage(IslandPage.Jira, _jira);
+        _jiraHost.Child = _jira;
+        _jira.PopOut.Click += (_, _) => OpenJiraCreateWindow();
+        AddPage(IslandPage.Jira, _jiraHost);
         AddPage(IslandPage.JiraTasks, _jiraTasksPage);
         AddPage(IslandPage.Tools, _tools);
         JiraFieldPreferences.Changed += creation => { if (!creation) _jiraTasksFieldsChanged = true; };
@@ -190,22 +206,29 @@ internal sealed class ExpandedTabs : DockPanel
             if (hadShelf != HasShelf) ShelfAvailabilityChanged?.Invoke();
         };
         AddPage(IslandPage.Xiaohongshu, Xiaohongshu);
-        var refresh = IconButton("刷新额度", PanelIcons.Refresh());
+        var refresh = IconButton("刷新额度和 Jira 三段式工时", PanelIcons.Refresh());
         refresh.IsEnabled = refreshQuota is not null;
         refresh.Click += (_, _) => refreshQuota?.Invoke();
         var settingsButton = IconButton("设置", PanelIcons.Settings());
         settingsButton.Click += (_, _) => openSettings();
-        var jiraTasks = MakeFlatButton("Jira 任务");
-        jiraTasks.SetResourceReference(StyleProperty, "IslandPillButton");
-        jiraTasks.SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
-        jiraTasks.SetResourceReference(Control.ForegroundProperty, IslandTheme.Accent);
-        jiraTasks.Padding = new Thickness(10, 3, 10, 3);
-        jiraTasks.Height = 25;
-        jiraTasks.VerticalAlignment = VerticalAlignment.Center;
-        jiraTasks.ToolTip = "在独立窗口打开 Jira 任务列表";
-        System.Windows.Automation.AutomationProperties.SetName(jiraTasks, "Jira 任务列表");
-        jiraTasks.Click += (_, _) => OpenJiraTasksWindow();
-        var commands = new StackPanel { Orientation = Orientation.Horizontal, Children = { jiraTasks, refresh, settingsButton } };
+        Button JiraShortcut(string title, Action open)
+        {
+            var shortcut = MakeFlatButton(title);
+            shortcut.SetResourceReference(StyleProperty, "IslandPillButton");
+            shortcut.SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
+            shortcut.SetResourceReference(Control.ForegroundProperty, IslandTheme.Accent);
+            shortcut.Padding = new Thickness(10, 3, 10, 3);
+            shortcut.Height = 25;
+            shortcut.VerticalAlignment = VerticalAlignment.Center;
+            shortcut.ToolTip = "在独立窗口打开 " + title;
+            System.Windows.Automation.AutomationProperties.SetName(shortcut, title == "Jira 任务" ? "Jira 任务列表" : title);
+            shortcut.Click += (_, _) => open();
+            return shortcut;
+        }
+        var create = JiraShortcut("Jira 建单", OpenJiraCreateWindow);
+        var jiraTasks = JiraShortcut("Jira 任务", OpenJiraTasksWindow);
+        _minimize.Click += (_, _) => Minimize?.Invoke();
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, Children = { create, jiraTasks, refresh, settingsButton, _minimize } };
         var nav = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = _navigation };
         nav.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
         var header = new Grid();
@@ -390,6 +413,10 @@ internal sealed class ExpandedTabs : DockPanel
             preferences.Use24HourClock != _preferences.Use24HourClock ||
             preferences.ExpandedQuotaChart != _preferences.ExpandedQuotaChart;
         _preferences = preferences;
+        string caption = preferences.Interaction?.Minimize == "贴边隐藏" ? "贴边隐藏灵动岛" : "收起灵动岛";
+        _minimize.ToolTip = caption;
+        ToolTipService.SetInitialShowDelay(_minimize, 250);
+        System.Windows.Automation.AutomationProperties.SetName(_minimize, caption);
         _devices.ApplyPreferences(preferences);
         bool compactLyrics = preferences.CompactLyrics && preferences.CompactMusic == MusicPreview.Lyric && preferences.ShowCompactMusic;
         _compactLyricButton.SetResourceReference(Control.ForegroundProperty, compactLyrics ? IslandTheme.Accent : IslandTheme.Ink);
@@ -420,6 +447,42 @@ internal sealed class ExpandedTabs : DockPanel
     public bool CanShowAgent => _enabled.Contains(IslandPage.Agent);
     public bool IsAgentPage => _selectedPage == IslandPage.Agent;
     public void OpenAgentPage() => SelectPage(IslandPage.Agent);
+    private void OpenJiraCreateWindow()
+    {
+        if (_createWindow is { } current)
+        {
+            if (current.WindowState == WindowState.Minimized) current.WindowState = WindowState.Normal;
+            current.Activate();
+            return;
+        }
+        var window = new Window
+        {
+            Title = "Jira 建单", WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Width = Math.Min(950, SystemParameters.WorkArea.Width), Height = Math.Min(790, SystemParameters.WorkArea.Height),
+            MinWidth = 640, MinHeight = 420, FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), UseLayoutRounding = true
+        };
+        IslandTheme.AttachWindow(window, _preferences);
+        var bringBack = MakeFlatButton("建单表单已在独立窗口打开 · 查看 ↗");
+        bringBack.Click += (_, _) => OpenJiraCreateWindow();
+        _jira.ReleaseKeyboard();
+        _jira.Detached = true;
+        _jira.PopOut.Visibility = Visibility.Collapsed;
+        _jiraHost.Child = bringBack;
+        var frame = new Border { Padding = new Thickness(22,18,22,18), Child = _jira };
+        window.Content = frame;
+        _createWindow = window;
+        window.Closed += (_, _) =>
+        {
+            frame.Child = null;
+            _createWindow = null;
+            _jira.Detached = false;
+            _jira.PopOut.Visibility = Visibility.Visible;
+            _jiraHost.Child = _jira;
+        };
+        window.Show();
+        window.Activate();
+    }
+
     public void OpenJiraTasksWindow() => JiraTasksWindow.Open(_preferences, _todo.AddJiraTodo);
 
     public void OpenAllMessages()
@@ -428,9 +491,47 @@ internal sealed class ExpandedTabs : DockPanel
         SelectPage(IslandPage.Messages);
     }
 
+    internal void EnterHome(Island.Core.IslandInteraction config)
+    {
+        if(_dashboard.Child is not Grid board) return;
+        int i=0;
+        foreach(FrameworkElement tile in board.Children)
+        {
+            IslandTransitions.Play(tile,config.Entrance,config,1,i++*20);
+            if(config.DataMotion && tile is Border {Child:FrameworkElement content}) IslandTransitions.Play(content,"落位",config,1,i*20);
+        }
+    }
+    internal string? ActiveTimer => _todo.ActiveTimer;
+    internal string? Upcoming => _calendar.Upcoming;
+    internal bool OverTabs => _navigation.IsMouseOver;
+    internal string CurrentPage => GeneralSettings.PageLabel(_selectedPage);
+    internal Action? Minimize;
+    internal void SelectByName(string label)
+    {
+        foreach(var page in _enabled)
+            if(GeneralSettings.PageLabel(page)==label) { OpenPage(page); return; }
+        OpenPage(IslandPage.Home);
+    }
     public void SelectOpeningPage()
     {
+        if(_preferences.Interaction is { } config)
+        {
+            if(HasApprovalForStart()) { OpenPage(IslandPage.Agent); return; }
+            if(config.Start=="上次停留的页面") return;
+            if(config.Start=="指定页面") { SelectByName(config.Fixed);return; }
+            if(config.Start=="当前活动")
+            {
+                if(Activity.Running.Length>0 && OpenPage(IslandPage.Agent))return;
+                if(Playing && OpenPage(IslandPage.Music))return;
+                if(Upcoming!=null && OpenPage(IslandPage.Calendar))return;
+                if(Activity.UnreadCount>0 && OpenPage(IslandPage.Messages))return;
+                if(ActiveTimer!=null && OpenPage(IslandPage.Todo))return;
+            }
+            OpenPage(IslandPage.Home);
+            return;
+        }
         OpenPage(_preferences.ExpandPage ?? IslandPage.Home);
+        bool HasApprovalForStart() => Activity.HasApproval && CanShowAgent;
     }
 
     public bool OpenPage(IslandPage page)
@@ -442,6 +543,8 @@ internal sealed class ExpandedTabs : DockPanel
 
     public void PollCalendar(DateTime now, Func<IslandEvent, bool> publish) => _calendar.Poll(now, publish);
     public void JoinCurrentMeeting() => _calendar.JoinCurrent();
+
+    internal bool OpenNumber(int index) => index >= 0 && index < _enabled.Length && OpenPage(_enabled[index]);
 
     public void HandleWheel(IslandWheelAction action, int direction)
     {
@@ -479,7 +582,7 @@ internal sealed class ExpandedTabs : DockPanel
             var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6,
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 0, 0, 0), IsHitTestVisible = false };
-            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccountGreen");
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "IslandPulse");
             var overlay = new Grid { Children = { icon, dot } };
             button = IconButton(title, overlay);
             void UpdateUnread()
@@ -500,6 +603,20 @@ internal sealed class ExpandedTabs : DockPanel
         else button = IconButton(title, icon);
         if (key == IslandPage.Jira) button.Width = 42;
         System.Windows.Automation.AutomationProperties.SetName(button, title + "标签页");
+        var switchTimer = new DispatcherTimer();
+        switchTimer.Tick += (_,_) =>
+        {
+            switchTimer.Stop();
+            if(button.IsMouseOver && !IsEditingTodo && _preferences.Interaction?.HoverSwitch==true && key!=_selectedPage)
+                SelectPage(key);
+        };
+        button.MouseEnter += (_,_) =>
+        {
+            if (_preferences.Interaction is not {HoverSwitch:true} settings) return;
+            switchTimer.Interval=TimeSpan.FromMilliseconds(Math.Max(1,settings.SwitchDelay));
+            switchTimer.Start();
+        };
+        button.MouseLeave += (_,_)=>switchTimer.Stop();
         button.Click += (_, _) => { if (key == IslandPage.Clipboard) OpenClipboard(); else SelectPage(key); };
         _pages.Add(key, (button, page));
     }
@@ -537,6 +654,7 @@ internal sealed class ExpandedTabs : DockPanel
             _jiraTasksPage.Content = _jiraTasks;
             _jiraTasksFieldsChanged = false;
         }
+        var lastPage=_selectedPage;
         _selectedPage = key;
         _shelfColumn.Child = null;
         _shelfPage.Child = null;
@@ -547,6 +665,12 @@ internal sealed class ExpandedTabs : DockPanel
         FitClipboard();
         var selected = _pages[key];
         _page.Child = selected.Page;
+        if(_preferences.Interaction is {} transition && lastPage!=key && IsVisible)
+        {
+            int direction=Array.IndexOf(_enabled,key)-Array.IndexOf(_enabled,lastPage);
+            IslandTransitions.Play(_page,transition.PageEffect,transition,direction);
+            IslandTransitions.Play(selected.Button,transition.Indicator,transition,direction);
+        }
         if (wasWebPage != IsWebPage || wasCalendarPage != IsCalendarPage)
             ExpandedPresentationChanged?.Invoke();
         foreach (Button button in _navigation.Children)

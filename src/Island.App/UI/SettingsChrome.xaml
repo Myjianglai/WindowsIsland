@@ -511,4 +511,64 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="DesignCard" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}" />
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="face" Padding="{TemplateBinding Padding}" CornerRadius="9" BorderThickness="1"
+                  BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="face" Property="Background" Value="{DynamicResource SettingsHover}" />
+              <Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource SettingsGrip}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource SettingsAccent}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="face" Property="Opacity" Value=".72"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <ControlTemplate x:Key="DesignTrack" TargetType="RepeatButton">
+    <Grid Background="Transparent">
+      <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" />
+    </Grid>
+  </ControlTemplate>
+  <Style x:Key="DesignSlider" TargetType="Slider">
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="IsMoveToPointEnabled" Value="True"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" VerticalAlignment="Center" Height="24">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="Slider.DecreaseLarge" Background="{DynamicResource SettingsAccent}" Template="{StaticResource DesignTrack}"/>
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Width="15" Height="15">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Ellipse Fill="White" Stroke="#35000000" StrokeThickness=".5">
+                        <Ellipse.Effect><DropShadowEffect BlurRadius="4" Opacity=".24" ShadowDepth="1"/></Ellipse.Effect>
+                      </Ellipse>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="Slider.IncreaseLarge" Background="{DynamicResource SettingsGrip}" Template="{StaticResource DesignTrack}"/>
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

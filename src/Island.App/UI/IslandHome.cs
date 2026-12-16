@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using Island.App.Persistence;
+using Island.App.Providers;
 using Island.Core.Events;
 
 namespace Island.App.UI;
@@ -23,7 +24,7 @@ internal sealed class IslandHome : Viewbox
     private readonly TextBlock _year = Label(34), _yearLeft = Label(13);
     private readonly TextBlock _battery = Label(26), _power = Label(13);
     private readonly TextBlock _down = Label(15, "#60DCC9"), _up = Label(15, "#BCA1FF");
-    private readonly TextBlock _water = Label(25, "#63CBEE"), _checkCount = Label(15, "#64DCA2");
+    private readonly TextBlock _water = Label(25, "#63CBEE");
     private readonly TextBlock _remaining = Label(26);
     private readonly ProgressBar _batteryBar = Bar("#54CF82");
     private readonly TextBlock _yearHeading = Label(13);
@@ -35,7 +36,19 @@ internal sealed class IslandHome : Viewbox
     private readonly TextBlock _cpuValue = Label(15), _memoryValue = Label(15);
     private readonly Polyline _trend = new() { Stroke = Brush("#60DCC9"), StrokeThickness = 2 };
     private readonly double[] _rates = new double[12];
-    private readonly UniformGrid _checks = new() { Columns = 7 };
+    private readonly TextBlock _jiraStatus = Label(11), _completed = Label(15, "#64DCA2"),
+        _planned = Label(15, "#63CBEE"), _due = Label(15);
+    private readonly Border _jiraTile;
+
+    internal void ShowHours(JiraHomeHours hours)
+    {
+        _jiraStatus.Text = hours.Status;
+        _completed.Text = hours.Completed;
+        _planned.Text = hours.Planned;
+        _due.Text = hours.Due;
+        _jiraTile.ToolTip = hours.Hint;
+    }
+
     private readonly Button _waterMinus = ExpandedTabs.MakeFlatButton("−");
     private readonly Border _waterFill = new() { Background = Brush("#408BA8"), VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Button _focus = ExpandedTabs.MakeFlatButton("▶");
@@ -60,6 +73,7 @@ internal sealed class IslandHome : Viewbox
         var note = ExpandedTabs.MakeFlatButton("");
         note.Padding = new Thickness(0);
         note.HorizontalContentAlignment = HorizontalAlignment.Left;
+        _todo.SetResourceReference(TextBlock.ForegroundProperty, "IslandTask");
         _habits.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         _habits.FontWeight = FontWeights.Normal;
         note.Content = Stack(_todo, _habits);
@@ -111,7 +125,10 @@ internal sealed class IslandHome : Viewbox
         var graph = new Canvas { Width = 111, Height = 26, Margin = new Thickness(0, 5, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         graph.Children.Add(_trend);
         Add(1, 2, Card("⌁", "网速", Stack(_down, _up, graph)));
-        Add(1, 3, Tile(Stack(StatusHeader("♨  打卡", _checkCount), _checks)));
+        _jiraTile = Tile(Stack(StatusHeader("Jira 工时", _jiraStatus),
+            StatusHeader("已完成", _completed), StatusHeader("已分配", _planned), StatusHeader("应结算", _due)));
+        Add(1, 3, _jiraTile);
+        ShowHours(JiraHomeHours.Create(null, null, JiraSettlementPeriod.At(DateTime.Now), 0, null, false));
         var water = ExpandedTabs.MakeFlatButton("＋");
         RoundButton(water, "#254452", "#78D5F3");
         RoundButton(_waterMinus, "#303238", "#EAEDF3");
@@ -237,30 +254,6 @@ internal sealed class IslandHome : Viewbox
         _waterMinus.IsEnabled = water > 0;
         _waterFill.Height = Math.Clamp(water, 0, WaterGoal) * 37d / WaterGoal;
         _habits.Text = $"已专注 {(_state.Day == day ? _state.FocusMinutes : 0)}m · 喝了 {water} 杯水";
-        _checkCount.Text = $"{_state.CheckIns.Count(date => date >= day.AddDays(-34) && date <= day)} 天";
-        _checks.Children.Clear();
-        for (int i = 34; i >= 0; i--)
-        {
-            bool marked = _state.CheckIns.Contains(day.AddDays(-i));
-            var dot = new Border { Width = 10, Height = 9, Margin = new Thickness(1), CornerRadius = new CornerRadius(2) };
-            if (marked) dot.Background = Brush("#54CF82");
-            else dot.SetResourceReference(Border.BackgroundProperty, IslandTheme.Edge);
-            if (i != 0) _checks.Children.Add(dot);
-            else
-            {
-                var today = ExpandedTabs.MakeFlatButton("");
-                today.Content = dot;
-                today.Padding = new Thickness(0);
-                today.Margin = new Thickness(0);
-                today.MinHeight = 0;
-                today.MinWidth = 0;
-                today.ToolTip = marked ? "取消今日打卡" : "今日打卡";
-                System.Windows.Automation.AutomationProperties.SetName(today, (string)today.ToolTip);
-                if (!marked) { dot.BorderThickness = new Thickness(1); dot.BorderBrush = Brush("#54CF82"); }
-                today.Click += (_, _) => CheckIn(today);
-                _checks.Children.Add(today);
-            }
-        }
     }
 
     private int WaterGoal => _state.WaterGoal is >= 1 and <= 20 ? _state.WaterGoal : 8;
@@ -272,23 +265,6 @@ internal sealed class IslandHome : Viewbox
         Save(_state with { Day = day, Water = Math.Max(0, water + amount),
             FocusMinutes = _state.Day == day ? _state.FocusMinutes : 0 });
         ShowHabits(day);
-    }
-
-    private void CheckIn(Button button)
-    {
-        var day = DateTime.Today;
-        var next = _state with { CheckIns = _state.CheckIns.Contains(day)
-            ? _state.CheckIns.Where(date => date != day).ToArray() : _state.CheckIns.Append(day).ToArray() };
-        try
-        {
-            LocalDataStore.WriteProtected("home-habits.bin", next);
-            _state = next;
-            ShowHabits(day);
-        }
-        catch (Exception)
-        {
-            button.ToolTip = "无法保存打卡，请重试";
-        }
     }
 
     private static HomeHabits Load()

@@ -102,12 +102,41 @@ internal sealed class JiraClient
         return new(id,Text(result["name"]),JiraQueryText.Validate(Text(result["jql"])));
     }
 
-    public async Task<JiraTaskTotals> TaskTotals(string jql,CancellationToken cancellation)
+    public async Task<JiraTotalLine[]> TaskTotals(string jql, JiraTotalGroup[] groups, bool empty, CancellationToken cancellation)
     {
-        decimal development=0,design=0;
-        await foreach(var issue in SearchHourIssues(JiraQueryText.Validate(jql),"customfield_10110,customfield_10300",cancellation))
-        {development+=ReadHours(issue["fields"]?["customfield_10110"]);design+=ReadHours(issue["fields"]?["customfield_10300"]);}
-        return new(development,design);
+        JiraTotalGroup.Validate(groups);
+        var lines = new JiraTotalLine[groups.Length];
+        foreach (var batch in groups.Select((group, index) => (group, index)).GroupBy(item => item.group.Condition))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var keys = batch.SelectMany(item => item.group.Fields).Distinct().ToArray();
+            var fields = keys.Where(key => key != "count").ToArray();
+            var totals = keys.ToDictionary(key => key, _ => 0m);
+            string? error = null;
+            try
+            {
+                var query = JiraTotalGroup.Combine(jql, batch.Key);
+                if (!empty)
+                {
+                    await foreach (var issue in SearchHourIssues(query, fields.Length == 0 ? "key" : string.Join(",", fields), cancellation))
+                    {
+                        foreach (var field in fields) totals[field] += ReadHours(issue["fields"]?[field]);
+                        if (totals.ContainsKey("count")) totals["count"]++;
+                    }
+                }
+            }
+            catch (Exception) when (!cancellation.IsCancellationRequested)
+            {
+                error = "计算失败，请检查条件或重试";
+            }
+            foreach (var (group, index) in batch)
+            {
+                string title = group.Name.Length > 0 ? group.Name : group.Condition.Length == 0 ? "全部结果合计" : $"条件合计 {index + 1}";
+                lines[index] = new(title, error == null ? group.Fields.Select(key => new JiraTotalValue(
+                    JiraTotalGroup.Labels[Array.IndexOf(JiraTotalGroup.Keys,key)], totals[key], key == "count" ? "条" : "h")).ToArray() : [], error);
+            }
+        }
+        return lines;
     }
 
     public async Task<JiraCompactHours> CompactQueryHours(string username,DateTime now,JiraHoursQuery query,CancellationToken cancellation=default)
@@ -198,17 +227,6 @@ internal sealed class JiraClient
         }).OrderBy(field => field.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
-    public async Task<JiraTaskTotals> TaskTotals(JiraTaskFilter filter, CancellationToken cancellation)
-    {
-        decimal development = 0, design = 0;
-        await foreach (var issue in SearchHourIssues(filter.ToJql(), "customfield_10110,customfield_10300", cancellation))
-        {
-            development += ReadHours(issue["fields"]?["customfield_10110"]);
-            design += ReadHours(issue["fields"]?["customfield_10300"]);
-        }
-        return new JiraTaskTotals(development, design);
-    }
-
     public async Task<JiraCompactHours> CompactMonthHours(string username, DateTime now, CancellationToken cancellation = default)
     {
         var start = new DateTime(now.Year, now.Month, 1);
@@ -251,28 +269,30 @@ internal sealed class JiraClient
             $"issuetype in ({string.Join(", ", ids.Select(JiraTaskFilter.Quote))}) AND cf[{userField}] = {person} " +
             $"AND cf[{dateField}] >= {start} AND cf[{dateField}] < {end}{optional} ORDER BY key ASC";
 
-        var development = ReadRows(developmentTypes, 10108, 10205, "customfield_10110", development: true);
-        var design = ReadRows(designTypes, 10202, 10302, "customfield_10300", development: false);
-        var batches = await Task.WhenAll(development, design);
+        var development = ReadRows(developmentTypes, 10108, 10205, "customfield_10110");
+        var design = ReadRows(designTypes, 10202, 10302, "customfield_10300");
+        var testing = ReadRows(developmentTypes, 10109, 10201, "customfield_10200");
+        var batches = await Task.WhenAll(development, design, testing);
         return batches.SelectMany(batch => batch).GroupBy(row => row.Key, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First() with
             {
                 Development = group.SingleOrDefault(row => row.Development.HasValue)?.Development,
-                Design = group.SingleOrDefault(row => row.Design.HasValue)?.Design
+                Design = group.SingleOrDefault(row => row.Design.HasValue)?.Design,
+                Test = group.SingleOrDefault(row => row.Test.HasValue)?.Test
             })
             .OrderBy(row => row.Key, StringComparer.OrdinalIgnoreCase).ToArray();
 
-        async Task<List<JiraMonthlyHoursRow>> ReadRows(string[] ids, int userField, int dateField, string hoursField, bool development)
+        async Task<List<JiraMonthlyHoursRow>> ReadRows(string[] ids, int userField, int dateField, string hoursField)
         {
             var rows = new List<JiraMonthlyHoursRow>();
             if (ids.Length == 0) return rows;
             string requested = $"summary,issuetype,status,{hoursField}";
-            if (development && vulnerability is not null) requested += "," + vulnerability;
+            if (ids.Any(bugTypes.Contains) && vulnerability is not null) requested += "," + vulnerability;
             await foreach (var issue in SearchHourIssues(Query(ids, userField, dateField), requested, cancellation))
             {
                 var fields = issue["fields"];
                 var type = fields?["issuetype"];
-                if (development && vulnerability is not null && bugTypes.Contains(Text(type?["id"])))
+                if (vulnerability is not null && bugTypes.Contains(Text(type?["id"])))
                 {
                     var value = fields?[vulnerability];
                     if (Text(value is JsonObject option ? option["value"] : value) != "是") continue;
@@ -282,7 +302,8 @@ internal sealed class JiraClient
                 string statusName = Text(status?["name"]);
                 rows.Add(new JiraMonthlyHoursRow(Text(issue["key"]), Text(fields?["summary"]), Text(type?["name"]),
                     statusName, JiraStatusColors.Resolve(statusName, Text(status?["statusCategory"]?["key"])),
-                    development ? hours : null, development ? null : hours));
+                    hoursField == "customfield_10110" ? hours : null, hoursField == "customfield_10300" ? hours : null,
+                    hoursField == "customfield_10200" ? hours : null));
             }
             return rows;
         }

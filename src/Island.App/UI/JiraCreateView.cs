@@ -68,13 +68,20 @@ internal sealed class JiraCreateView : DockPanel
     private readonly TextBlock _link = Label("");
     private bool _wasBug;
 
+    internal Button PopOut { get; } = Button("独立窗口 ↗");
+    internal bool Detached { get; set; }
+
     public JiraCreateView()
     {
         _versions.AcceptsReturn = true;
         _versions.ToolTip = "填写 Jira 中的完整版本名称，每行一个";
         _description.AcceptsReturn = true;
         _description.TextWrapping = TextWrapping.Wrap;
-        _description.MinHeight = 56;
+        _description.MinHeight = 86;
+        _key.Tag = "输入来源单号";
+        _subject.Tag = "填写任务主题";
+        _versions.Tag = "每行填写一个版本名称";
+        _developer.Tag = _designer.Tag = _tester.Tag = "Jira 登录用户名";
         _description.VerticalContentAlignment = VerticalAlignment.Top;
         Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -82,11 +89,13 @@ internal sealed class JiraCreateView : DockPanel
         });
         PreviewMouseDown += (_, _) =>
         {
-            if (HoldsKeyboard) return;
+            if (Detached || HoldsKeyboard) return;
             HoldsKeyboard = true;
             EditingChanged?.Invoke(true);
         };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        SetDock(PopOut, Dock.Right);
+        header.Children.Add(PopOut);
         header.Children.Add(Label("Jira 建单", 20, title: true));
         SetDock(header, Dock.Top);
         Children.Add(header);
@@ -173,7 +182,7 @@ internal sealed class JiraCreateView : DockPanel
         if (_type.SelectedIndex < 0) _type.SelectedIndex = 0;
 
         var body = _body;
-        body.Children.Add(Row(Field("任务类型", _type), Field("目标项目", _project)));
+        body.Children.Add(Section("建单信息", Row(Field("任务类型", _type), Field("目标项目", _project))));
         var sourceCard = new Border
         {
             CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
@@ -182,8 +191,12 @@ internal sealed class JiraCreateView : DockPanel
             Child = new StackPanel { Children = { _source, sourceInput, _demand, _link } }
         };
         sourceCard.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
+        sourceCard.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
+        _source.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
+        _source.FontSize = 13;
+        _source.FontWeight = FontWeights.SemiBold;
         body.Children.Add(sourceCard);
-        _source.Margin = new Thickness(0, 0, 0, 4);
+        _source.Margin = new Thickness(0, 0, 0, 6);
         _link.Margin = new Thickness(0, 4, 0, 0);
         _link.TextWrapping = TextWrapping.Wrap;
         _developer.ToolTip = _tester.ToolTip = _designer.ToolTip = "填写 Jira 登录用户名";
@@ -470,7 +483,16 @@ internal sealed class JiraCreateView : DockPanel
                 ? Visibility.Collapsed : Visibility.Visible;
             bool required = _creationFields?[field.Key]?["required"]?.GetValue<bool>() == true || rule?.Required == true;
             if (container is StackPanel stack && stack.Children[0] is TextBlock caption)
-                caption.Text = required ? label + " *" : label;
+            {
+                caption.Text = label;
+                if (required)
+                {
+                    var star = new System.Windows.Documents.Run("  *");
+                    star.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "JiraRequiredText");
+                    caption.Inlines.Add(star);
+                }
+                AutomationProperties.SetIsRequiredForForm(editor, required);
+            }
             ApplyDefault(field.Key, editor);
         }
     }
@@ -723,12 +745,14 @@ internal sealed class JiraCreateView : DockPanel
 
     private static Border Section(string title, params FrameworkElement[] fields)
     {
-        var heading = Label(title, 14, title: true);
+        var heading = Label(title, 15, title: true);
+        heading.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Accent);
         heading.Margin = new Thickness(0, 0, 0, 10);
         var content = new StackPanel { Children = { heading } };
         foreach (var field in fields) content.Children.Add(field);
         var card = new Border { Child = content, Padding = new Thickness(12, 10, 12, 4),
             Margin = new Thickness(0, 0, 0, 8), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1) };
+        card.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
         card.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
         return card;
     }
@@ -736,8 +760,8 @@ internal sealed class JiraCreateView : DockPanel
     private static FrameworkElement Field(string name, FrameworkElement control)
     {
         AutomationProperties.SetName(control, name);
-        var label = Label(name);
-        label.Margin = new Thickness(0, 0, 0, 3);
+        var label = Label(name, 13, title: true);
+        label.Margin = new Thickness(0, 0, 0, 6);
         return new StackPanel { Margin = new Thickness(0, 0, 0, 9), Children = { label, control } };
     }
 

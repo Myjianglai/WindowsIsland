@@ -55,6 +55,7 @@ internal sealed class GeneralSettings : ScrollViewer
         var shape = settings.Shape;
         var appearance = new IslandAppearanceSettings(settings, QueueApply);
         theme.Children.Add(appearance);
+        ScrollChanged+=(_,e)=>{if(e.OriginalSource==this)appearance.SetOffset(VerticalOffset);};
         var oled = Check(settings.PixelShift);
         var minimal = Check(settings.Minimal);
         var compactQuotas = Check(settings.CompactQuotas);
@@ -211,7 +212,7 @@ internal sealed class GeneralSettings : ScrollViewer
             SelectedIndex = settings.ExpandPage is { } configuredPage ? (int)configuredPage + 1 : 0 };
         var rightClick = Check(settings.RightClickSettings);
         var wheel = settings.WheelAction;
-        expanded.Children.Add(SettingsRows.Row("每次打开时显示", startPage));
+
         expanded.Children.Add(SettingsRows.Row("右键点击打开设置", rightClick));
         var wheelChoices = SettingsRows.Choices((int)wheel,
             index => { wheel = (IslandWheelAction)index; QueueApply(); }, "不做任何事", "切换页面", "调整音量");
@@ -264,18 +265,18 @@ internal sealed class GeneralSettings : ScrollViewer
             SettingsRows.SelectChoice(chartChoices, (int)defaults.ExpandedQuotaChart);
         }));
 
-        SettingsRows.Section(behavior, "展开与收起");
+        behavior.Children.Add(appearance.Actions);
         var motion = settings.Motion;
-        behavior.Children.Add(AppearanceSettings.MotionSettings(motion, value => { motion = value; QueueApply(); }));
-        SettingsRows.Section(behavior, "窗口行为");
+
+
         var taskbar = Check(settings.InTaskbar);
         var topmost = Check(settings.AlwaysOnTop);
         var fullscreen = Check(settings.HideForFullscreen);
         var maximized = Check(settings.IndicatorWhenMaximized);
-        behavior.Children.Add(SettingsRows.Row("收起时放入 Windows 任务栏区域", taskbar));
-        behavior.Children.Add(SettingsRows.Row("收起和展开时均置顶", topmost));
-        behavior.Children.Add(SettingsRows.Row("全屏应用覆盖时隐藏小岛", fullscreen));
-        behavior.Children.Add(SettingsRows.Row("最大化窗口覆盖时收成指示条", maximized));
+        appearance.WindowsOption("收起时放入 Windows 任务栏区域", taskbar);
+        appearance.WindowsOption("收起和展开时均置顶", topmost);
+        appearance.WindowsOption("全屏应用覆盖时隐藏小岛", fullscreen);
+        appearance.WindowsOption("最大化窗口覆盖时收成指示条", maximized);
         var avoidApps = settings.AvoidApps;
 
         void ConfirmFolder()

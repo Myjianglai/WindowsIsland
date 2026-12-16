@@ -4,14 +4,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Security;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Input;
-using System.Windows.Interop;
 using Island.App.Persistence;
 using Island.Core.Events;
 
@@ -19,6 +17,7 @@ namespace Island.App.UI;
 
 internal sealed class SettingsWindow : Window
 {
+    public Action? ShowUpdateSettings { get; private set; }
     public Action? ShowMessageSettings { get; private set; }
     public Action? ShowCalendarSettings { get; private set; }
     public event Action? ExitRequested;
@@ -41,23 +40,8 @@ internal sealed class SettingsWindow : Window
             else SyncTitleBar();
         });
 
-    private void SyncTitleBar()
-    {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
-        var handle = new WindowInteropHelper(this).Handle;
-        if (handle == IntPtr.Zero) return;
-
-        static uint ColorRef(Color color) => (uint)(color.R | (color.G << 8) | (color.B << 16));
-        const uint defaultColor = uint.MaxValue;
-        const int captionColor = 35, textColor = 36;
-        uint caption = SystemParameters.HighContrast ? defaultColor : ColorRef(SettingsRows.Canvas.Color);
-        uint text = SystemParameters.HighContrast ? defaultColor : ColorRef(SettingsRows.Ink.Color);
-        DwmSetWindowAttribute(handle, captionColor, in caption, sizeof(uint));
-        DwmSetWindowAttribute(handle, textColor, in text, sizeof(uint));
-    }
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, in uint value, int size);
+    private void SyncTitleBar() =>
+        WindowTitleBar.Apply(this, SettingsRows.Canvas.Color, SettingsRows.Ink.Color);
 
     private readonly GeneralSettings _general;
     private readonly TextBlock _saveError = new() { Foreground = SettingsRows.Brush("#FF8890"),
@@ -250,6 +234,12 @@ internal sealed class SettingsWindow : Window
             button.SetResourceReference(StyleProperty, "SettingsNav");
             button.Click += (_, _) =>
             {
+                int direction=navigation.FindIndex(x=>x.Button==button)-navigation.FindIndex(x=>x.Button.Tag as string=="selected");
+                if (_appearance.Interaction is {} transition)
+                {
+                    IslandTransitions.Play(page,transition.SettingsEffect,transition,direction);
+                    IslandTransitions.Play(button,transition.Indicator,transition,direction);
+                }
                 foreach (var item in navigation) item.Button.Tag = item.Button == button ? "selected" : null;
                 breadcrumb.Text = parent is null ? "设置" : $"设置 / {parent}";
                 heading.Text = title;
@@ -265,11 +255,11 @@ internal sealed class SettingsWindow : Window
             keywords: "首页");
         Category("基础", "settings-2");
         var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出");
-        var appearance = AddPage("外观", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角");
+        var appearance = AddPage("主题与配色", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角 材质 玻璃 闲置 预设");
         AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置 Jira 工时 三段式");
         AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
         AddPage("显示器与时钟", "monitor", general, "岛体显示", "屏幕 时钟 时间 歌词");
-        AddPage("窗口行为", "mouse-pointer-2", general, "窗口行为", "置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧");
+        AddPage("展开与贴边", "mouse-pointer-2", general, "窗口行为", "窗口行为 置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧 贴边 悬停 预览 节能 游戏");
         Category("功能", "grid-2x2");
         var data = AddPage("数据源", "database", new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             keywords: "音乐 电量 系统监控");
@@ -307,7 +297,8 @@ internal sealed class SettingsWindow : Window
         navigationTarget = pinnedNavigation;
         category = null;
         var updates = AddPage("版本与更新", "refresh-cw", SettingsCards.Page(new ReleaseSettings(() => ExitRequested?.Invoke())),
-            keywords: "下载 检查更新 安装");
+            keywords: "下载 检查更新 安装 自动提醒");
+        ShowUpdateSettings = () => updates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         AddPage("问题反馈", "message-circle", BuildFeedbackPage(), keywords: "建议 Bug Issue GitHub GitLab");
         SettingsOverview.Build(overview,
             [

@@ -10,14 +10,49 @@ Environment.SetEnvironmentVariable("QWEN_CONFIG_DIR",Path.Combine(Environment.Ge
 Environment.SetEnvironmentVariable("WORKBUDDY_CONFIG_DIR",Path.Combine(Environment.GetEnvironmentVariable("ISLAND_DATA_DIRECTORY")!,"workbuddy"));
 int checks=0;
 void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
+foreach(var preset in Island.Core.IslandDesign.Themes)
+    Check(Island.Core.DesignEditor.Import(Island.Core.DesignEditor.Export(preset))==preset,"主题导入导出 "+preset.Name);
+Island.Core.ReleaseReminderSettings? savedReminder=null;
+Island.Core.ReleaseReminder MakeReminder()=>new(_=>savedReminder,(_,state)=>savedReminder=state);
+var reminder=MakeReminder();
+var currentRelease=new Version(1,0,0);
+var nextRelease=new Version(1,1,0);
+int alertsShown=0;
+void ShowRelease(Version version)=>alertsShown++;
+Check(!reminder.Notify(currentRelease,currentRelease,ShowRelease)&&!reminder.Notify(currentRelease,new Version(0,9,0),ShowRelease),"当前版本与旧版本不主动提醒");
+Check(reminder.Notify(currentRelease,nextRelease,ShowRelease)&&!MakeReminder().Notify(currentRelease,nextRelease,ShowRelease)&&alertsShown==1,"同一新版重启后不重复提醒");
+reminder.SetEnabled(false);
+Check(!MakeReminder().Notify(currentRelease,new Version(1,2,0),ShowRelease),"关闭自动更新提醒后不推送");
+reminder.SetEnabled(true);
+Check(MakeReminder().Notify(currentRelease,new Version(1,2,0),ShowRelease)&&alertsShown==2,"再次发布新版本时恢复提醒");
+var previewShortcut=new Island.Core.IslandInteraction{Trigger="悬停预览"};
+Check(previewShortcut.RequiresPreviewKey() && !previewShortcut.PreviewKeyDown(false,false,false) && previewShortcut.PreviewKeyDown(true,false,false),"旧版悬停预览迁移为 Shift 触发");
+Check(!(previewShortcut with {PreviewKey="Ctrl"}).PreviewKeyDown(true,true,false) && (previewShortcut with {PreviewKey="Alt"}).PreviewKeyDown(false,false,true),"预览快捷键可选且不拦截组合键");
+var pairedTheme=new Island.Core.IslandDesign{Mode="跟随系统",DarkCompact=true,WholeOpacity=80};
+Check(!pairedTheme.IsLight(true,"compact") && pairedTheme.IsLight(true,"panel") && !pairedTheme.IsLight(false,"window"),"独立保持深色");
+var invalidTheme=false;
+try{(pairedTheme with {WholeOpacity=-1}).Validate();}catch(ArgumentException){invalidTheme=true;}
+Check(invalidTheme,"拒绝非法透明度");
+var interaction=new Island.Core.IslandInteraction{Collapse="鼠标离开",PageModes=new(){["待办"]="手动收起"},HoldTodo=true};
+Check(interaction.CollapseFor("待办")=="手动收起"&&interaction.CollapseFor("主页")=="鼠标离开"&&interaction.Hold(true,false,false,false),"分页面收起与计时保持");
 var filter=new JiraTaskFilter(["HB"],["开发"],["开发中"],[],["test-user"],[],new DateTime(2026,12,1),new DateTime(2026,12,7));
 var query=filter.ToJql();
 Check(query.Contains("project in (\"HB\")")&&query.Contains("cf[10108] in (\"test-user\")"),"Windows/Mac Jira 使用相同筛选字段");
 Check(query.Contains("cf[10205] >= \"2026-12-01\"")&&query.Contains("cf[10205] <= \"2026-12-07\""),"Jira 日期筛选一致");
 Check(JiraTaskFilter.Quote("a\"b\\c")=="\"a\\\"b\\\\c\"","JQL 转义引号与反斜杠");
+JiraMonthlyHoursRow[] monthlyExamples = [
+    new("A-1","单一","开发","关闭",JiraStatusTone.Complete,1.25m,null,2m),
+    new("A-2","单二","开发","测试完成",JiraStatusTone.Complete,2m,1.5m,null),
+    new("A-3","单三","Bug","关闭",JiraStatusTone.Complete,8m,null,null)];
+Check(MonthlyTotalRule.Default.Calculate(monthlyExamples).Select(v=>v.Number).SequenceEqual(new[]{3m,11.25m,1.5m,2m,14.75m}),"月度合计默认包含单据数和三项计划工时");
+var monthlyGroup=new MonthlyTotalRule("开发组","开发，Sub-开发","关闭, 测试完成",["计划设计","合计工时"]);
+Check(monthlyGroup.Calculate(monthlyExamples).Select(v=>v.Number).SequenceEqual(new[]{1.5m,6.75m}),"月度分组筛选和隐藏分项不改变总数");
+Check(monthlyGroup.Calculate([]).All(v=>v.Number==0),"月度空分组合计为零");
+var releases=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"T-1","fields":{"fixVersions":[{"name":"v1、补丁","released":true,"releaseDate":"2026-11-01"},{"name":"v2","released":false}]}}""")!);
+Check(releases.Releases is [{Name:"v1、补丁",Date:"2026-11-01",Released:true},{Name:"v2",Released:false}],"发布看板保留多版本边界、日期和发布状态");
 var row=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"TEST-1","fields":{"summary":"示例","status":{"name":"开发中","statusCategory":{"key":"indeterminate"}},"project":{"key":"TEST"},"issuetype":{"name":"开发"},"customfield_10110":2.5,"customfield_10300":1.5}}""")!);
 Check(row.Key=="TEST-1"&&row.Summary=="示例"&&row.PlannedDevelopment=="2.5"&&row.PlannedDesign=="1.5","共享 Jira 数据字段映射");
-Check(new JiraMonthlyHoursRow("T-1","示例","开发","开发中",JiraStatusTone.InProgress,2.5m,1.5m).Total==4m,"月工时合计保留小数");
+Check(new JiraMonthlyHoursRow("T-1","示例","开发","开发中",JiraStatusTone.InProgress,2.5m,1.5m,0.75m).Total==4.75m,"月工时合计保留小数");
 var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")!;
 var codexDate = DateTimeOffset.Now;
 var codexThread = Guid.CreateVersion7(codexDate);
@@ -353,6 +388,44 @@ var devComponents=devOptions.Components(december);
 Check(devComponents.Length==2&&devComponents[0].Field=="customfield_10300"&&devComponents[1].Field=="customfield_10110","开发岗位汇总设计与开发的计划工时");
 Check(devComponents[0].PlannedJql.Contains("cf[10202] = currentUser()")&&devComponents[1].PlannedJql.Contains("cf[10108] = currentUser()"),"设计与开发分别按对应负责人分配");
 Check(devComponents.All(c=>c.PlannedJql.Contains("< \"2026-12-26\"")),"查询使用半开日期区间，包含25日全天");
+using (var monthlyHttp = new HttpClient(new JiraTestHandler(request =>
+{
+    if (request.RequestUri!.AbsolutePath.EndsWith("/issuetype")) return """[{"id":"1","name":"开发"}]""";
+    var query = Uri.UnescapeDataString(request.RequestUri.Query);
+    if (query.Contains("cf[10109]") && !(query.Contains("cf[10201]") && query.Contains("2026-12-01") &&
+        query.Contains("2027-01-01") && query.Contains("project in") && query.Contains("status in") && query.Contains("customfield_10200")))
+        throw new Exception("测试工时筛选不完整");
+    return """{"total":1,"issues":[{"key":"T-1","fields":{"customfield_10110":2,"customfield_10300":1,"customfield_10200":3.5,"customfield_10107":99}}]}""";
+})) { BaseAddress = new Uri(JiraClient.Site+"/") })
+{
+    var monthlyClient = new JiraClient(new JiraCredentials("u","fixture-only"),monthlyHttp);
+    var items = await monthlyClient.MonthlyTaskHours("u",new DateTime(2026,12,1),new DateTime(2026,12,31),["T"],["1"],["Closed"],default);
+    Check(items.Length == 1 && items[0].Test == 3.5m && items[0].Total == 6.5m,"同一单据合并三个岗位，测试只取计划工时");
+    var totals = await monthlyClient.TaskTotals("project = T",JiraTotalGroup.Defaults,false,default);
+    Check(totals.Single().Values.Last() == new JiraTotalValue("计划测试",3.5m,"h"),"全部筛选结果合计计划测试工时");
+}
+Check(JiraTotalGroup.Combine("project = A OR project = B ORDER BY updated DESC","status = Closed OR status = Done") ==
+    "(project = A OR project = B) AND (status = Closed OR status = Done) ORDER BY updated DESC","追加条件保留原有 OR 分组和排序");
+Check(JiraTotalGroup.Combine("ORDER BY key DESC","summary ~ \"order by\"") == "(summary ~ \"order by\") ORDER BY key DESC","仅排序的列表支持条件和引号");
+JiraTotalGroup.Save("totals-a",[new("完成","status = Closed",["count"])]);
+Check(JiraTotalGroup.Load("totals-a")[0].Name == "完成" && JiraTotalGroup.Load("totals-b")[0].Fields.Length == 3,"合计规则按账号保存");
+int totalRequests = 0;
+using (var totalsHttp = new HttpClient(new JiraTestHandler(request =>
+{
+    totalRequests++;
+    var query = Uri.UnescapeDataString(request.RequestUri!.Query);
+    if (query.Contains("invalid")) throw new InvalidOperationException();
+    if (!query.Contains("(project = T) AND (status = Closed)") || !query.Contains("customfield_10107")) throw new Exception("缺少筛选或字段");
+    return """{"total":2,"issues":[{"key":"T-1","fields":{"customfield_10107":1.25}},{"key":"T-2","fields":{"customfield_10107":2}}]}""";
+})) { BaseAddress = new Uri(JiraClient.Site+"/") })
+{
+    var client = new JiraClient(new JiraCredentials("u","fixture-only"),totalsHttp);
+    JiraTotalGroup[] groups = [new("错误组","invalid",["count"]),new("完成","status = Closed",["count"]),new("测试","status = Closed",["customfield_10107"])];
+    var text = await client.TaskTotals("project = T",groups,false,default);
+    Check(text[0].Error != null && text[1].Values.Single().Number == 2 && text[2].Values.Single().Number == 3.25m && totalRequests == 2,"相同条件共用查询，错误分组不影响其他统计");
+    var empty = await client.TaskTotals("project = T",groups,true,default);
+    Check(empty[1].Values.Single().Number == 0 && totalRequests == 2,"空列表无需额外查询");
+}
 var testingOptions=devOptions with{Role=JiraSettlementRole.Testing};
 var testComponent=testingOptions.Components(december).Single();
 Check(testComponent.Field=="customfield_10200"&&testComponent.PlannedJql.Contains("cf[10109]")&&testComponent.PlannedJql.Contains("cf[10201]")&&testComponent.CompletedJql.Contains("测试完成"),"测试岗位使用测试负责人、计划测试时间、计划测试工时");
@@ -370,6 +443,9 @@ using(var http=new HttpClient(new JiraTestHandler(request=>
     Check(devSummary.Completed==12&&devSummary.Planned==30,"设计和开发分别到达完成阶段后相加，计划包含全部已分配任务");
     var testSummary=await client.SettlementHours("u",testingOptions,december);
     Check(testSummary.Completed==6&&testSummary.Planned==12,"测试完成累计测试计划工时");
+    var card = JiraHomeHours.Create("u",devOptions,december,0.5m,devSummary,false);
+    Check(card.Completed == JiraSettlementSnapshot.Format(devSummary.Completed)+"h" && card.Due == JiraSettlementSnapshot.Format(december.DueHours(.5m))+"h","首页展示本周期完成及应结算工时");
+    Check(JiraHomeHours.Create("u",testingOptions,december,0,devSummary,true).Completed == "—","首页不展示其他岗位的缓存");
     Check(!devSummary.Matches("other",devOptions,december)&&!devSummary.Matches("u",testingOptions,december),"月度缓存按账号和岗位隔离");
 }
 JiraQueryStore.SaveRestDays("settlement-test",december,.5m);

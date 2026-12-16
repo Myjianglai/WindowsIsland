@@ -162,7 +162,11 @@ internal sealed partial class IslandWindow : Window
         });
         IslandTheme.Apply(Resources, _preferences);
 
-        _tabs = new ExpandedTabs(openSettings, refreshQuota, openCalendarSettings);
+        _tabs = new ExpandedTabs(openSettings, () =>
+        {
+            refreshQuota?.Invoke();
+            _ = RefreshSettlementAsync(manual: true);
+        }, openCalendarSettings);
         _tabs.Activity.OpenMessageSettings = openMessageSettings ?? openSettings;
         _tabs.Activity.MessageDetailsChanged += () =>
         {
@@ -182,6 +186,20 @@ internal sealed partial class IslandWindow : Window
             {
                 ShowCompactMusic = true, CompactLyrics = true, CompactMusic = enabled ? MusicPreview.Track : MusicPreview.Lyric
             });
+        };
+        _tabs.Minimize = ()=>CollapseRequested?.Invoke();
+        PreviewKeyDown += (_,e)=>
+        {
+            if(_state!=IslandState.Expanded || _tabs.IsEditing || e.OriginalSource is System.Windows.Controls.Primitives.TextBoxBase)return;
+            if(e.Key==Key.Escape){CollapseRequested?.Invoke();return;}
+            var modifier=Behavior.PageKeys switch {"Alt"=>ModifierKeys.Alt,"Ctrl"=>ModifierKeys.Control,"Shift"=>ModifierKeys.Shift,_=>ModifierKeys.None};
+            if(modifier==ModifierKeys.None || Keyboard.Modifiers!=modifier)return;
+            var key=e.Key==Key.System?e.SystemKey:e.Key;
+            if(key is Key.Left or Key.Right){
+                _tabs.HandleWheel(IslandWheelAction.Pages,key==Key.Left?1:-1);
+                e.Handled=true;
+            }
+            else if(key is >=Key.D1 and <=Key.D9)e.Handled=_tabs.OpenNumber(key-Key.D1);
         };
         _tabs.TodoEditingChanged += SetTodoKeyboardFocus;
         AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(ActivateTextEditor), handledEventsToo: true);
@@ -265,9 +283,21 @@ internal sealed partial class IslandWindow : Window
             openSettings();
             e.Handled = true;
         };
+        _surface.PreviewMouseWheel += (_,e) =>
+        {
+            if (_state!=IslandState.Expanded || _preferences.Interaction is not { } cfg || e.Delta==0) return;
+            bool match=cfg.Modifier switch
+            {
+                "Alt"=>Keyboard.Modifiers==ModifierKeys.Alt,"Shift"=>Keyboard.Modifiers==ModifierKeys.Shift,
+                "Ctrl"=>Keyboard.Modifiers==ModifierKeys.Control,"直接滚动"=>true,_=>false
+            };
+            if (!(_tabs.OverTabs && cfg.Wheel) && !match) return;
+            _tabs.HandleWheel(IslandWheelAction.Pages,Math.Sign(e.Delta));
+            e.Handled=true;
+        };
         _surface.MouseWheel += (_, e) =>
         {
-            if (_state != IslandState.Expanded || _preferences.WheelAction == IslandWheelAction.None || e.Delta == 0) return;
+            if (_state != IslandState.Expanded || e.Delta == 0 || _preferences.WheelAction == IslandWheelAction.None) return;
             _tabs.HandleWheel(_preferences.WheelAction, Math.Sign(e.Delta));
             e.Handled = true;
         };
@@ -337,7 +367,11 @@ internal sealed partial class IslandWindow : Window
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle)
             Dispatcher.InvokeAsync(() =>
             {
-                if (_preferences.Skin == IslandSkin.System) IslandTheme.Apply(Resources, _preferences);
+                if (_preferences.Skin == IslandSkin.System || _preferences.Design!=null)
+                {
+                    RefreshSkin();
+                    IslandTheme.RefreshWindows(_preferences);
+                }
             });
     }
 
@@ -352,11 +386,16 @@ internal sealed partial class IslandWindow : Window
         }
         bool settlementChanged = (_preferences.CompactJiraSettlement == true) != (preferences.CompactJiraSettlement == true);
         _preferences = preferences.Normalize();
+        _tucked=_retractPending=_peek=_exposed=false;
+        _surface.Opacity=WholeOpacity;
+        _idleAt=Environment.TickCount64;
+        RefreshSkin();
         _todoPreview = _preferences.CompactTodo ? _tabs.GetTodoPreview(DateTimeOffset.Now) : null;
         var scale = _preferences.Scale / 100d;
         Width = BaseWidth * scale;
         Height = BaseHeight * scale;
         _surface.LayoutTransform = new ScaleTransform(scale, scale);
+        IslandTheme.RefreshWindows(_preferences);
         _tabs.ApplyPreferences(_preferences);
         _shiftIndex = _shift = 0;
         _lastShift = Stopwatch.GetTimestamp();
@@ -401,6 +440,7 @@ internal sealed partial class IslandWindow : Window
             RefreshCompact();
         }
         if (_compactCover is not null) _compactCover.Source = _tabs.CoverArt;
+        if (_preferences.Design?.Tint=="封面") RefreshSkin();
     }
     public void SetClipboard(IslandEvent message) => _tabs.SetClipboard(message);
     public void SetDevices(IslandEvent message)
@@ -493,6 +533,12 @@ internal sealed partial class IslandWindow : Window
     {
         var previousState = _state;
         _state = state;
+        if (state!=IslandState.Compact) { _tucked=false; _peek=false; _surface.Opacity=WholeOpacity; _surface.RenderTransform=Transform.Identity; _over=false; _entered=0; _exposed=false; }
+        if (previousState!=state)
+        {
+            _idleAt=Environment.TickCount64;
+            RefreshSkin();
+        }
         _displayCompletion = completed ?? _displayCompletion;
         _banner = message;
         bool showMessageBanner = !_avoided && !_fullscreen && state == IslandState.MessagePreview &&
@@ -506,6 +552,8 @@ internal sealed partial class IslandWindow : Window
         var motion = opening || closing
             ? IslandMotionTiming.For(_preferences.Motion, opening, SystemParameters.ClientAreaAnimation)
             : new IslandMotionTiming(150, 150, 120, 0, 0, 0);
+        if (_preferences.Interaction is { } config && (opening||closing))
+            motion = Saving?default:MotionFor(config,opening);
         if (!showMessageBanner && !showAgentBelow) _messageBanner.IsOpen = false;
         if (visualState != IslandState.Expanded || previousState != IslandState.Expanded || !_tabs.IsWebPage)
             _tabs.Xiaohongshu.SetPanelReady(false);
@@ -567,6 +615,12 @@ internal sealed partial class IslandWindow : Window
         }
         double length = compact is null && !fixedSize ? StripLength : Math.Clamp(desiredLength, StripLength, limit);
         double thickness = compact is null && !fixedSize ? StripThickness : _preferences.CompactHeight;
+        if (_tucked)
+        {
+            length=Behavior.LipWidth==0 ? _beforeTuck : Behavior.LipWidth;
+            thickness=Behavior.Lip=="贴边隐身"?6:Behavior.LipHeight;
+        }
+        if (_peek && compact!=null) { length=compact.DesiredSize.Width+20; thickness=68; }
         if (_inTaskbar) thickness = Math.Min(thickness, _taskbarThickness);
         var (width, height) = visualState switch
         {
@@ -582,7 +636,12 @@ internal sealed partial class IslandWindow : Window
             _preferences.Material == IslandMaterial.Solid ? IslandTheme.CalendarSurface :
             visualState == IslandState.Compact && compact is null && (_preferences.Shape == IslandShape.Indicator || _maximizedStrip)
                 ? IslandTheme.Edge : IslandTheme.Surface);
-        double radius = visualState == IslandState.Compact ? thickness / 2 : _preferences.ExpandedRadius;
+        if (_tucked) _surface.Background=Brushes.Transparent;
+        double radius = visualState == IslandState.Compact ? Math.Min(thickness / 2,_preferences.Design?.CompactRadius??40) :
+            _preferences.Design?.Radius??_preferences.ExpandedRadius;
+        if (_tucked) _surface.BorderThickness=new Thickness(0);
+        else if (_preferences.Design is { } d) _surface.BorderThickness=new Thickness(d.Material=="纯色"?1:d.Rim?d.RimWidth:0);
+        else _surface.BorderThickness=new Thickness(1);
         var previousRadius = _surface.CornerRadius;
         var targetRadius = _preferences.Shape != IslandShape.Notch ? new CornerRadius(radius) : _edge switch
         {
@@ -602,7 +661,7 @@ internal sealed partial class IslandWindow : Window
             compactApplied = true;
             if (compact is not null && vertical)
                 compact.LayoutTransform = new RotateTransform(_edge == DockEdge.Left ? -90 : 90);
-            _surface.Child = compact is null
+            _surface.Child = _tucked ? TuckVisual() : compact is null
                 ? (_preferences.Shape == IslandShape.Indicator || _maximizedStrip ? IndicatorFill() : null)
                 : new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, Child = compact };
         }
@@ -639,6 +698,7 @@ internal sealed partial class IslandWindow : Window
                 _tabs.Height = Math.Max(0, panelHeight - border.Top - border.Bottom - margin.Top - margin.Bottom);
                 _tabs.HorizontalAlignment = HorizontalAlignment.Center;
                 _tabs.VerticalAlignment = VerticalAlignment.Center;
+                if (opening && _tabs.IsHomePage && !Saving && _preferences.Interaction!=null) _tabs.EnterHome(Behavior);
                 if (opening && motion.Fade > 0) FadeContent(_tabs, true, motion.Fade, motion.Reveal);
                 else { _tabs.BeginAnimation(OpacityProperty, null); _tabs.Opacity = 1; }
             }
@@ -704,6 +764,8 @@ internal sealed partial class IslandWindow : Window
         _compactClock = null;
         _compactCover = null;
         _rhythm = [];
+        if (_tucked) return null;
+        if (_peek && PreviewContent() is { } preview) return preview;
         if (_preferences.Minimal || IsAvoided || _maximizedStrip || _preferences.Shape == IslandShape.Indicator)
         {
             return null;
@@ -1010,7 +1072,7 @@ internal sealed partial class IslandWindow : Window
                 _compactClock.Text = ClockText(now);
             }
         }
-        if (_rhythm.Length > 0 && Stopwatch.GetElapsedTime(_peakAt) >= TimeSpan.FromMilliseconds(125))
+        if (_rhythm.Length > 0 && Stopwatch.GetElapsedTime(_peakAt) >= TimeSpan.FromMilliseconds(Saving?700:125))
         {
             _peakAt = Stopwatch.GetTimestamp();
             if (_tabs.Playing && !_samplingAudio)
@@ -1026,7 +1088,11 @@ internal sealed partial class IslandWindow : Window
         if (Stopwatch.GetElapsedTime(_checkedAvoidance) >= TimeSpan.FromMilliseconds(300))
         {
             _checkedAvoidance = Stopwatch.GetTimestamp();
+            _game=false;
+            var previouslyForced=_forceTuck;
+            _forceTuck=false;
             var (avoid, hide, strip) = ForegroundBehavior();
+            if(previouslyForced && !_forceTuck && _tucked)SetTucked(false);
             if (avoid != _avoided || hide != _fullscreen || strip != _maximizedStrip)
             {
                 _avoided = avoid;
@@ -1102,7 +1168,10 @@ internal sealed partial class IslandWindow : Window
         bool overlaps = island.Left < app.Right && app.Left < island.Right && island.Top < app.Bottom && app.Top < island.Bottom;
         bool fullscreen = app.Left <= screen.Left + 2 && app.Top <= screen.Top + 2
             && app.Right >= screen.Right - 2 && app.Bottom >= screen.Bottom - 2;
-        return (matches && overlaps, _preferences.HideForFullscreen && fullscreen,
+        _game=fullscreen || Behavior.Game(_foregroundName);
+        _forceTuck=(_game&&Behavior.GameTuck) || (overlaps && IsZoomed(foreground) && Behavior.MaxTuck) ||
+            (overlaps && Behavior.BrowserTuck && Island.Core.IslandInteraction.Browser(_foregroundName));
+        return (matches && overlaps, _preferences.HideForFullscreen && fullscreen && !_forceTuck,
             _preferences.IndicatorWhenMaximized && overlaps && IsZoomed(foreground));
     }
 
@@ -1288,6 +1357,7 @@ internal sealed partial class IslandWindow : Window
         var work = screen.WorkingArea;
         var taskbar = _preferences.InTaskbar ? TaskbarDock.Find(screen) : null;
         _edge = taskbar?.Edge ?? _preferences.Edge;
+        _tabs.SetCollapseEdge(_edge);
         _inTaskbar = compact && taskbar.HasValue;
         _taskbarThickness = 0;
         if (taskbar is { } bar)

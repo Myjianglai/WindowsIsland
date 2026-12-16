@@ -59,6 +59,13 @@ internal sealed class IslandPresenter
     public IslandPresenter(IslandWindow view)
     {
         _view = view;
+        _view.CollapseRequested += () =>
+        {
+            if (_state!=IslandState.Expanded || _view.IsApprovalVisible) return;
+            _ignoreHover=true;
+            ChangeState(IslandState.Compact);
+            if (_view.Behavior.Minimize=="贴边隐藏") _view.SetTucked(true);
+        };
         _view.IslandClicked += () =>
         {
             if (_state == IslandState.Compact && !_view.IsAvoided)
@@ -156,6 +163,8 @@ internal sealed class IslandPresenter
                     continue;
                 }
                 bool recorded = _view.RecordMessage(message);
+                if (recorded && !_view.Quiet) _view.RevealMessage();
+                if ((_view.Quiet || _view.SuppressPreview) && message.AgentNotice?.Kind != AgentNoticeKind.Approval) continue;
                 if (message.Type is IslandEventType.Notification or IslandEventType.Mail &&
                     ActivityPanel.IsMessageChannel(message.Source))
                 {
@@ -233,6 +242,7 @@ internal sealed class IslandPresenter
         _agentNoticeTick = now;
     }
 
+    private bool _clickedInside, _wasDown, _ignoreHover;
     private void CheckPointer()
     {
         _view.TickDisplay(_state == IslandState.Compact && !_view.IsDragging && !_view.IsPointerNear(16));
@@ -267,22 +277,38 @@ internal sealed class IslandPresenter
             return;
         }
 
-        if (_view.IsPointerNear(_state == IslandState.Compact ? 12 : 16))
+        bool near = _view.IsPointerNear(_state==IslandState.Compact?12:16);
+        bool down = System.Windows.Forms.Control.MouseButtons!=System.Windows.Forms.MouseButtons.None;
+        bool click=down && !_wasDown;
+        _wasDown=down;
+        if(_state==IslandState.Compact)
         {
-            _outsideSince = null;
-            if (_state == IslandState.Compact)
+            if(!near)_ignoreHover=false;
+            if(!_ignoreHover && _view.CompactPointer(near))
             {
                 ChangeState(IslandState.Expanded);
+                _clickedInside=false;
             }
+            return;
         }
-        else if (_state == IslandState.Expanded && Stopwatch.GetElapsedTime(_shortcutOpened) >= TimeSpan.FromSeconds(3))
+        if(_state!=IslandState.Expanded)return;
+        if(near)
         {
-            _outsideSince ??= Stopwatch.GetTimestamp();
-            if (Stopwatch.GetElapsedTime(_outsideSince.Value) >= TimeSpan.FromMilliseconds(135))
-            {
-                ChangeState(IslandState.Compact);
-            }
+            if(down)_clickedInside=true;
+            _outsideSince=null;
+            return;
         }
+        var mode=_view.CollapseMode;
+        if(mode=="手动收起")return;
+        if(mode=="点击岛外" && _clickedInside)
+        {
+            if(click) ChangeState(IslandState.Compact);
+            return;
+        }
+        if(Stopwatch.GetElapsedTime(_shortcutOpened)<TimeSpan.FromSeconds(3))return;
+        _outsideSince??=Stopwatch.GetTimestamp();
+        if(Stopwatch.GetElapsedTime(_outsideSince.Value)>=TimeSpan.FromMilliseconds(_view.Behavior.LeaveDelay))
+            ChangeState(IslandState.Compact);
     }
 
     private void ChangeState(IslandState state, IslandEvent? message = null)
@@ -293,6 +319,7 @@ internal sealed class IslandPresenter
             _activeAgentNotice = null;
         }
         if (state is IslandState.Expanded or IslandState.Banner) ClearMessageDemo();
+        if(state==IslandState.Expanded)_clickedInside=true;
         _state = state;
         _outsideSince = null;
         _view.Display(state, message);

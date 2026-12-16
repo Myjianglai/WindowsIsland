@@ -46,11 +46,31 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
 }
 
 internal sealed record JiraTaskPage(JiraTaskRow[] Tasks, int Total);
-internal sealed record JiraTaskTotals(decimal Development, decimal Design);
+
 internal sealed record JiraMonthlyHoursRow(string Key, string Summary, string Type, string Status, JiraStatusTone StatusTone,
-    decimal? Development, decimal? Design)
+    decimal? Development, decimal? Design, decimal? Test = null)
 {
-    public decimal Total => (Development ?? 0) + (Design ?? 0);
+    public decimal Total => (Development ?? 0) + (Design ?? 0) + (Test ?? 0);
+}
+
+internal sealed record MonthlyTotalRule(string Name, string Types, string Statuses, string[] Fields)
+{
+    public static readonly string[] Labels = ["单据数", "计划开发", "计划设计", "计划测试", "合计工时"];
+    public static MonthlyTotalRule Default => new("", "", "", Labels);
+
+    public JiraTotalValue[] Calculate(IEnumerable<JiraMonthlyHoursRow> source)
+    {
+        static HashSet<string> Options(string text) => new(text.Split([',','，','、'],
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
+        var types = Options(Types);
+        var statuses = Options(Statuses);
+        var rows = source.Where(row => (types.Count == 0 || types.Contains(row.Type)) &&
+            (statuses.Count == 0 || statuses.Contains(row.Status))).ToArray();
+        decimal[] values = [rows.Length, rows.Sum(r => r.Development ?? 0), rows.Sum(r => r.Design ?? 0),
+            rows.Sum(r => r.Test ?? 0), rows.Sum(r => r.Total)];
+        return Labels.Select((label, i) => new JiraTotalValue(label, values[i], i == 0 ? "张" : "h"))
+            .Where(value => Fields.Contains(value.Label)).ToArray();
+    }
 }
 
 internal enum JiraStatusTone { Neutral, InProgress, Complete }
@@ -92,6 +112,8 @@ internal sealed record JiraTaskRow(string Key, string Summary, string Status, st
     string Assignee, string Developer, string Tester, string Versions, string DesignDate, string DevelopmentDate,
     string Designer, string PlannedTest, string ActualTest)
 {
+    public sealed record Release(string Name, string Date, bool? Released);
+    public Release[] Releases { get; init; } = [];
     public JiraStatusTone StatusTone { get; init; }
     public Dictionary<string, string> Extra { get; init; } = [];
     public const string SearchFields = "summary,status,project,issuetype,assignee,fixVersions," +
@@ -112,6 +134,8 @@ internal sealed record JiraTaskRow(string Key, string Summary, string Status, st
             Value("customfield_10302"), Value("customfield_10205"), User("customfield_10202"),
             Value("customfield_10200"), Value("customfield_10107"))
         {
+            Releases = JiraClient.Items(f?["fixVersions"]).Select(v => new Release(JiraClient.Text(v["name"]),
+                JiraClient.Text(v["releaseDate"]),bool.TryParse(JiraClient.Text(v["released"]),out var released) ? released : null)).ToArray(),
             StatusTone = JiraStatusColors.Resolve(Name("status"), JiraClient.Text(f?["status"]?["statusCategory"]?["key"])),
             Extra = f is JsonObject fields ? fields.ToDictionary(x => x.Key, x => Format(x.Value)) : []
         };

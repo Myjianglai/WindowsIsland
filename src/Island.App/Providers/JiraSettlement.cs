@@ -58,3 +58,23 @@ internal sealed record JiraSettlementSnapshot(string Username,string Key,decimal
     public string Caption(decimal due)=>$"{Format(Completed)} / {Format(Planned)} / {Format(due)}";
     public static string Format(decimal hours)=>hours.ToString("0.##",CultureInfo.InvariantCulture);
 }
+
+internal sealed record JiraHomeHours(string Status, string Completed, string Planned, string Due, string Hint)
+{
+    public static JiraHomeHours Create(string? user, JiraSettlementOptions? options, JiraSettlementPeriod period,
+        decimal rest, JiraSettlementSnapshot? snapshot, bool failed)
+    {
+        if (user is null || options?.Role is null)
+            return new(user is null ? "未登录" : "未选岗位", "—", "—", "—", "请在设置 → Jira → 基础配置中登录并选择岗位");
+        if (snapshot?.Matches(user, options, period) != true) snapshot = null;
+        string Hours(decimal? value) => value is decimal hours ? JiraSettlementSnapshot.Format(hours) + "h" : "—";
+        string due;
+        try { due = Hours(period.DueHours(rest)); }
+        catch (ArgumentException) { due = "检查休假"; }
+        string status = failed ? snapshot is null ? "同步失败" : "上次数据"
+            : snapshot is null ? "同步中" : $"{period.End.Month}月";
+        return new(status, Hours(snapshot?.Completed), Hours(snapshot?.Planned), due,
+            $"{options.RoleName} · {period.Caption} · 休息 {rest:0.#} 天" +
+            (snapshot is null ? "" : $" · 更新于 {snapshot.UpdatedAt:MM-dd HH:mm}"));
+    }
+}

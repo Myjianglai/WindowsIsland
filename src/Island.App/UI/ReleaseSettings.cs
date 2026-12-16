@@ -31,10 +31,26 @@ internal sealed class ReleaseSettings : StackPanel
     private sealed record ReleaseAsset(Version Version, long Size, string Sha256, bool FromGitLab);
     private sealed record PreparedUpdate(ReleaseAsset Asset, string Path);
     private static PreparedUpdate? _prepared;
+    private static ReleaseAsset? _latest;
+    private static readonly Island.Core.ReleaseReminder Reminder = new(
+        LocalDataStore.ReadProtected<Island.Core.ReleaseReminderSettings>, LocalDataStore.WriteProtected);
+
+    internal static Task WatchAsync(Action<Version> show, CancellationToken cancellation) =>
+        Reminder.RunAsync(async token =>
+        {
+            var credential = LocalDataStore.ReadProtected<string>(GitLabTokenFile);
+            var result = await CheckAsync(credential, token);
+            if (token.IsCancellationRequested || !Reminder.Enabled || result.Asset is not { } asset) return;
+            _latest = asset;
+            PreparedChanged?.Invoke();
+            if (_prepared is null) Reminder.Notify(Current, asset.Version, show);
+        }, cancellation);
+
     private static event Action? PreparedChanged;
 
     public ReleaseSettings(Action restart)
     {
+        var automatic = new CheckBox { IsChecked = Reminder.Enabled };
         var check = PrimaryButton("检查更新");
         var install = new Button { Content = "下载更新", IsEnabled = false };
         var open = new Button { Content = "打开 GitLab 发布页" };
@@ -51,23 +67,69 @@ internal sealed class ReleaseSettings : StackPanel
             Foreground = SettingsRows.Accent, Background = SettingsRows.Rule
         };
         AutomationProperties.SetName(downloadBar, "更新下载进度");
-        var updateActions = new WrapPanel { Children = { check, install, open } };
-        var tokenActions = new WrapPanel { Children = { saveToken, clearToken } };
-        foreach (var button in new[] { check, install, open, saveToken, clearToken })
+        static DockPanel WithActions(FrameworkElement content, FrameworkElement actions, double breakpoint)
         {
-            button.Margin = new Thickness(0, 0, 8, 6);
-            button.MinHeight = 32;
+            var row = new DockPanel { Children = { actions, content } };
+            DockPanel.SetDock(actions, Dock.Right);
+            actions.VerticalAlignment = VerticalAlignment.Center;
+            row.SizeChanged += (_, e) =>
+            {
+                bool narrow = e.NewSize.Width < breakpoint;
+                DockPanel.SetDock(actions, narrow ? Dock.Bottom : Dock.Right);
+                actions.Margin = narrow ? new Thickness(0, 12, 0, 0) : new Thickness(16, 0, 0, 0);
+            };
+            return row;
         }
+
+        static WrapPanel Actions(params Button[] buttons)
+        {
+            var panel = new WrapPanel();
+            foreach (var button in buttons)
+            {
+                button.Margin = new Thickness(0, 2, 8, 2);
+                button.Padding = new Thickness(14, 6, 14, 6);
+                button.MinHeight = 34;
+                panel.Children.Add(button);
+            }
+            return panel;
+        }
+
+        var version = SectionHeader($"当前版本 v{Current}", "优先检查 GitLab，无更新或无法访问时检查 GitHub。", RefreshIcon);
+        version.Margin = new Thickness(0);
+        var versionRow = WithActions(version, Actions(check, install, open), 665);
+        var statusStyle = new Style(typeof(TextBlock));
+        var empty = new Trigger { Property = TextBlock.TextProperty, Value = "" };
+        empty.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed));
+        statusStyle.Triggers.Add(empty);
+        status.Style = statusStyle;
+        status.Margin = new Thickness(0, 12, 0, 0);
+        status.FontSize = 13;
+        status.Foreground = SettingsRows.Ink;
+        SettingsRows.StyleToggle(automatic, "自动检查并提醒新版本");
+        automatic.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(automatic, Dock.Right);
+        var help = Note("启动后检查，之后每 6 小时检查一次。每个版本只提醒一次，由你决定是否安装。");
+        help.Margin = new Thickness(0, 5, 14, 0);
+        var reminder = new DockPanel { Children = { automatic, new StackPanel { Children =
+        {
+            new TextBlock { Text = "自动检查并提醒新版本", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = SettingsRows.Ink },
+            help
+        } } } };
+        var separator = new Border { Height = 1, Background = SettingsRows.Rule, Margin = new Thickness(0, 18, 0, 16) };
+        Children.Add(Card(new StackPanel { Children = { versionRow, downloadBar, status, separator, reminder } }));
+
+        var credentials = SectionHeader("GitLab 更新凭据", "访问私有项目需要具有 read_api 权限的令牌。令牌仅在当前 Windows 账户下加密保存。", LockIcon);
+        AutomationProperties.SetName(tokenInput, "GitLab 访问令牌");
+        tokenInput.MinHeight = 36;
+        tokenInput.VerticalContentAlignment = VerticalAlignment.Center;
+        tokenInput.Padding = new Thickness(10, 5, 10, 5);
+        var tokenLabel = new TextBlock { Text = "访问令牌", FontSize = 14, FontWeight = FontWeights.SemiBold,
+            Foreground = SettingsRows.Ink, Margin = new Thickness(0, 0, 12, 0) };
+        tokenStatus.VerticalAlignment = VerticalAlignment.Center;
+        var labelRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7), Children = { tokenLabel, tokenStatus } };
         Children.Add(Card(new StackPanel { Children =
         {
-            SectionHeader($"当前版本 v{Current}", "优先检查 GitLab，没有更新或无法访问时再检查 GitHub。", RefreshIcon),
-            updateActions, downloadBar, status
-        } }));
-        Children.Add(Card(new StackPanel { Children =
-        {
-            SectionHeader("GitLab 更新凭据", "从私有项目检查或下载更新，需要具备项目读取权限的令牌。", LockIcon),
-            Field("GitLab 访问令牌", tokenInput, "令牌需具备 read_api 权限，保存在当前 Windows 用户下。"),
-            tokenActions, tokenStatus
+            credentials, labelRow, WithActions(tokenInput, Actions(saveToken, clearToken), 480)
         } }));
         ReleaseAsset? available = null;
         bool busy = false;
@@ -81,6 +143,12 @@ internal sealed class ReleaseSettings : StackPanel
         {
             tokenStatus.Text = "无法读取已保存的 GitLab 令牌，请重新填写。";
         }
+
+        automatic.Click += (_, _) =>
+        {
+            try { Reminder.SetEnabled(automatic.IsChecked == true); }
+            catch (Exception) { automatic.IsChecked = Reminder.Enabled; status.Text = "无法保存自动检查设置。"; }
+        };
 
         void RefreshActions()
         {
@@ -98,6 +166,11 @@ internal sealed class ReleaseSettings : StackPanel
                 downloadBar.Value = 100;
                 status.Text = $"v{update.Asset.Version} 已下载并校验，可以安装并重启。";
             }
+            else if (!busy && _latest is { } latest)
+            {
+                available = latest;
+                status.Text = $"发现新版本 v{latest.Version}（{(latest.FromGitLab ? "GitLab" : "GitHub")}）。";
+            }
             RefreshActions();
         }
         Loaded += (_, _) => { PreparedChanged += ShowPrepared; ShowPrepared(); };
@@ -111,7 +184,7 @@ internal sealed class ReleaseSettings : StackPanel
                 else LocalDataStore.WriteProtected(GitLabTokenFile, value);
                 token = value;
                 tokenInput.Clear();
-                available = null;
+                _latest = available = null;
                 tokenStatus.Text = value is null ? "已移除 GitLab 令牌。" : "令牌已加密保存。点击「检查更新」验证访问权限。";
                 RefreshActions();
             }
@@ -142,12 +215,12 @@ internal sealed class ReleaseSettings : StackPanel
         {
             busy = true;
             RefreshActions();
-            available = null;
+            _latest = available = null;
             status.Text = "正在检查发布版本…";
             try
             {
                 var result = await CheckAsync(token);
-                available = result.Asset;
+                _latest = available = result.Asset;
                 status.Text = result.Message;
             }
             catch (OperationCanceledException) { status.Text = "检查超时。可重试或打开发布页。"; }
@@ -242,12 +315,12 @@ internal sealed class ReleaseSettings : StackPanel
         };
     }
 
-    private static async Task<(string Message, ReleaseAsset? Asset)> CheckAsync(string? token)
+    private static async Task<(string Message, ReleaseAsset? Asset)> CheckAsync(string? token, CancellationToken cancellation = default)
     {
         ReleaseAsset? gitLab = null;
         try
         {
-            gitLab = await ReadGitLabReleaseAsync(token);
+            gitLab = await ReadGitLabReleaseAsync(token, cancellation);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
         {
@@ -257,7 +330,9 @@ internal sealed class ReleaseSettings : StackPanel
         if (gitLab is not null && gitLab.Version > Current)
             return ($"发现新版本 {gitLab.Version}（GitLab）。", gitLab);
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        cancellation.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var gitHub = await ReadReleaseAsync($"{LegacyReleasesPage}/latest/download/update.json", false, null, timeout.Token);
         if (gitHub is not null && gitHub.Version > Current)
             return ($"发现新版本 {gitHub.Version}（GitHub）。", gitHub);
@@ -267,9 +342,10 @@ internal sealed class ReleaseSettings : StackPanel
             : ($"GitLab 与 GitHub 均无高于 {Current} 的版本。", null);
     }
 
-    private static async Task<ReleaseAsset?> ReadGitLabReleaseAsync(string? token)
+    private static async Task<ReleaseAsset?> ReadGitLabReleaseAsync(string? token, CancellationToken cancellation)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
         var cancellationToken = timeout.Token;
         var versions = new HashSet<Version>();
         for (int page = 1; ; page++)

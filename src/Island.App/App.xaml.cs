@@ -130,6 +130,16 @@ public partial class App : Application
             Visible = true
         };
         _tray.DoubleClick += (_, _) => OpenSettings();
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            OpenSettings();
+            _settings?.ShowUpdateSettings?.Invoke();
+        };
+        _ = ReleaseSettings.WatchAsync(version =>
+        {
+            _tray.Text = $"Windows 灵动岛 · 新版本 v{version}";
+            _tray.ShowBalloonTip(10000, $"灵动岛 v{version} 可用", "点击查看版本与更新，按需下载安装。", Forms.ToolTipIcon.Info);
+        }, _shutdown.Token);
         TrayPanel? trayPanel = null;
         _tray.MouseUp += (_, e) =>
         {

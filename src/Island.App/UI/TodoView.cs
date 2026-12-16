@@ -94,6 +94,7 @@ internal sealed partial class TodoView : Grid
             EditingChanged?.Invoke(true);
         };
     }
+    internal string? ActiveTimer => _store.Items.FirstOrDefault(item=>item.IsTiming)?.Title;
     public void StopTimers() => _store.StopTimers(DateTimeOffset.Now);
     public TodoPreview? GetPreview(DateTimeOffset now) => _store.GetPreview(now, ActivityPanel.Options.CarryTodo);
 

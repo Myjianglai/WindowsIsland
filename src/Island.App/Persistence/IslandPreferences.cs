@@ -50,6 +50,9 @@ internal sealed record IslandPreferences
     public string? Monitor { get; init; }
     public bool PixelShift { get; init; }
     public bool Minimal { get; init; }
+    public Island.Core.IslandDesign? Design { get; init; }
+    public Island.Core.IslandDesign[] Presets { get; init; } = [];
+    public Island.Core.IslandInteraction? Interaction { get; init; }
     public IslandSkin Skin { get; init; }
     public IslandMotion Motion { get; init; }
     public IslandMaterial Material { get; init; }

@@ -22,17 +22,24 @@ internal sealed class JiraMultiFilter : StackPanel
     public JiraMultiFilter(string label, string hint)
     {
         Margin = new Thickness(0, 0, 8, 9);
-        var caption = new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 4) };
-        caption.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
+        var caption = new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) };
+        caption.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
         Children.Add(caption);
         _picker.ToolTip = hint;
         _picker.Tag = hint;
         _picker.ItemsSource = Array.Empty<JiraOption>();
         _picker.SetResourceReference(StyleProperty, "JiraFormChoice");
         AutomationProperties.SetName(_picker, label + "多选");
+        _picker.MinHeight = 34;
         Children.Add(_picker);
-        _selectedScroll = new ScrollViewer { Content = _chips, MaxHeight = 54,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed };
+        _selectedScroll = new ScrollViewer
+        {
+            Content = _chips,
+            MaxHeight = 58,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Visibility = Visibility.Collapsed
+        };
         Children.Add(_selectedScroll);
         _notice.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         Children.Add(_notice);
@@ -57,8 +64,13 @@ internal sealed class JiraMultiFilter : StackPanel
     {
         if (_selected.Any(item => string.Equals(item.Id, option.Id, StringComparison.OrdinalIgnoreCase))) return;
         _selected.Add(option);
-        var chip = new Button { Content = option.Label + "  ×", ToolTip = "移除 " + option.Label,
-            Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(0, 4, 4, 0) };
+        var chip = new Button
+        {
+            Content = new TextBlock { Text = option.Label + "  ×", TextWrapping = TextWrapping.Wrap },
+            ToolTip = "移除 " + option.Label,
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(0, 4, 4, 0)
+        };
         AutomationProperties.SetName(chip, "移除 " + option.Label);
         chip.Click += (_, _) =>
         {
