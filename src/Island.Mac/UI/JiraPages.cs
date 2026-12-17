@@ -35,7 +35,16 @@ internal sealed partial class IslandWindow
         var designFrom=new CalendarDatePicker{SelectedDate=filter?.DesignFrom,Watermark="设计日期从",Width=155};var designTo=new CalendarDatePicker{SelectedDate=filter?.DesignTo,Watermark="到",Width=155};
         var simpleFields = new StackPanel{Spacing=6,Children={Row(project,type,status,version),Row(developer,assignee,from,until),Row(designFrom,designTo)}};
         var simpleForm = Card(simpleFields);
-        var extraControls = JiraFieldPreferences.Load(false).Values.Where(rule => rule.Filter && !BuiltInFilters.Contains(rule.Id))
+        var rules = JiraFieldPreferences.Load(false);
+        var extras = rules.Values.Where(rule => rule.Visible).ToArray();
+        var columns = JiraTotalField.BuiltIn.Concat(new[] {
+            JiraTotalField.FromColumn("status","状态","status",true),
+            JiraTotalField.FromColumn("assignee","经办人","user",true),
+            JiraTotalField.FromColumn("issuetype","问题类型","issuetype",true),
+            JiraTotalField.FromColumn("summary","主题","string",true)
+        }).Concat(rules.Values.Select(r => JiraTotalField.FromColumn(r.Id,r.Name,r.Type,r.Visible)))
+            .DistinctBy(f => f.Id).ToArray();
+        var extraControls = rules.Values.Where(rule => rule.Filter && !BuiltInFilters.Contains(rule.Id))
             .Select(rule => (Rule: rule, Input: Field(rule.Name, (filter?.ExtraFilters?.FirstOrDefault(item => item.Id == rule.Id)?.DefaultValue
                 ?? rule.DefaultValue).Split('\n', StringSplitOptions.RemoveEmptyEntries)))).ToArray();
         foreach (var (rule, input) in extraControls) simpleFields.Children.Add(Row(Muted(rule.Name), input));
@@ -85,7 +94,7 @@ internal sealed partial class IslandWindow
             summary.Text = pageLabel + "\n正在计算合计…";
             try
             {
-                var totals = await Jira().TaskTotals(query, JiraTotalGroup.Load(account), appliedCount == 0, _lifetime.Token);
+                var totals = await Jira().TaskTotals(query, JiraTotalGroup.Load(account), appliedCount == 0, _lifetime.Token, columns);
                 if (request != revision || _jiraCredentials?.Username != account) return;
                 summary.Text = pageLabel;
                 totalLines.Children.Clear();
@@ -95,7 +104,7 @@ internal sealed partial class IslandWindow
                     if (line.Error != null) row.Children.Add(Muted(line.Error));
                     foreach (var value in line.Values)
                     {
-                        var number = Text($"{value.Number:0.##} {value.Unit}", 14);
+                        var number = Text($"{value.Number:G29} {value.Unit}".TrimEnd(), 14);
                         number.FontWeight = FontWeight.SemiBold;
                         Resource(number, TextBlock.ForegroundProperty, "IslandAccent");
                         row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
@@ -117,7 +126,7 @@ internal sealed partial class IslandWindow
                 var requested=BasicFilter();string jql=Query();bool useAdvanced=mode.SelectedIndex==1;
                 if(offset>0&&appliedJql!=jql)offset=0;
                 var client=Jira();
-                var rows=await client.SearchTasks(jql,offset,50);
+                var rows=await client.SearchTasks(jql,offset,50,extras.Select(c=>c.Id).Except(JiraTaskRow.SearchFields.Split(',')).ToArray());
                 if(_jiraCredentials?.Username!=account)return;
                 appliedJql=jql;
                 _jiraFilter=requested;_jiraOffset=offset;JiraFieldPreferences.WriteFilter(account,requested);
@@ -129,6 +138,8 @@ internal sealed partial class IslandWindow
                         Flat("加入待办",()=>AddJiraTodo(item)));
                     DockPanel.SetDock(actions,Dock.Right);dock.Children.Add(actions);
                     var content=new StackPanel{Spacing=4,Children={Text($"{item.Key} · {item.Summary}",14),Muted($"{item.Status} · {item.Assignee} · {item.Type} · 开发 {item.ActualDevelopment} / 设计 {item.ActualDesign}")}};
+                    foreach (var field in extras)
+                        content.Children.Add(Muted($"{field.Name}   {item.Extra.GetValueOrDefault(field.Id,"—")}"));
                     dock.Children.Add(content);result.Children.Add(Card(dock,outline:true));
                 }
                 appliedCount = rows.Total;
@@ -147,7 +158,7 @@ internal sealed partial class IslandWindow
             JiraFieldPreferences.WriteFilter(account,_jiraFilter);
             JiraQueryStore.SaveList(account,queryProfile with{Advanced=false,Jql=""});
             ShowJiraTasks();
-        }),Flat("自定义合计",()=>EditTaskTotals(account, RefreshTotals)),Flat("计算本月工时",ShowMonthlyHours),Flat("创建任务",()=>SelectPage("Jira")),Flat("配置",()=>OpenSettings("Jira"))));
+        }),Flat("自定义合计",()=>EditTaskTotals(account, RefreshTotals, columns)),Flat("计算本月工时",ShowMonthlyHours),Flat("创建任务",()=>SelectPage("Jira")),Flat("配置",()=>OpenSettings("Jira"))));
         _body.Children.Add(summary);_body.Children.Add(totalLines);_body.Children.Add(Row(previous,next));_body.Children.Add(result);
         if(!_previewMode)_=Search(_jiraOffset);
     }
@@ -161,7 +172,7 @@ internal sealed partial class IslandWindow
         _status.Text=_todo.Save(_todo.Items.Append(row).ToArray())?$"已加入 {_date:MM-dd} 的待办":"无法保存待办";
     }
 
-    private void EditTaskTotals(string account, Func<Task> refresh)
+    private void EditTaskTotals(string account, Func<Task> refresh, JiraTotalField[] columns)
     {
         var list = new StackPanel { Spacing = 12 };
         var readers = new List<Func<JiraTotalGroup>>();
@@ -171,17 +182,18 @@ internal sealed partial class IslandWindow
             var name = new TextBox { Watermark = "分组名称（可选）", Text = group.Name, MaxLength = 30 };
             var condition = new TextBox { Watermark = "附加 JQL，例如 status = Closed", Text = group.Condition,
                 TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 56, MaxHeight = 120 };
-            var selected = group.Fields.ToHashSet();
-            var fields = new Avalonia.Controls.Primitives.UniformGrid { Columns = 4 };
+            var options = columns.Where(f => f.Visible || group.Fields.Contains(f.Key)).ToArray();
+            var selected = group.Fields.Intersect(options.Select(f=>f.Key)).ToHashSet();
+            var fields = new WrapPanel();
             var counter = Muted("");
             void DrawFields()
             {
-                counter.Text = $"展示字段     已选 {selected.Count} / {JiraTotalGroup.Keys.Length}";
+                counter.Text = $"合计字段     已选 {selected.Count} / {options.Length}";
                 fields.Children.Clear();
-                foreach (var i in new[] { 0, 1, 2, 6, 3, 4, 5 })
+                foreach (var field in options)
                 {
-                    var key = JiraTotalGroup.Keys[i];
-                    var label = JiraTotalGroup.Labels[i];
+                    var key = field.Key;
+                    var label = field.DisplayName + (field.Visible ? "" : "（已隐藏）");
                     void Toggle() { if (!selected.Add(key)) selected.Remove(key); DrawFields(); }
                     var chip = selected.Contains(key) ? Primary("✓  " + label, Toggle) : Flat("＋  " + label, Toggle);
                     chip.Margin = new Thickness(3);
@@ -193,7 +205,7 @@ internal sealed partial class IslandWindow
             }
             DrawFields();
             JiraTotalGroup Read() => new(name.Text?.Trim() ?? "", condition.Text?.Trim() ?? "",
-                JiraTotalGroup.Keys.Where(selected.Contains).ToArray());
+                group.Fields.Concat(options.Select(f=>f.Key)).Distinct().Where(selected.Contains).ToArray());
             readers.Add(Read);
             var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
             top.Children.Add(name);
@@ -226,7 +238,7 @@ internal sealed partial class IslandWindow
             {
                 try
                 {
-                    JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray());
+                    JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray(), columns);
                     dialog.Close(true);
                 }
                 catch (Exception ex) { error.Text = ex.Message; }

@@ -28,14 +28,20 @@ internal sealed class ReleaseSettings : StackPanel
     private static readonly Version Current = new(typeof(ReleaseSettings).Assembly.GetName().Version!.ToString(3));
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
-    private sealed record ReleaseAsset(Version Version, long Size, string Sha256, bool FromGitLab, string? PackageUrl = null);
+    private sealed record ReleaseAsset(Version Version, long Size, string Sha256, bool FromGitLab, string? PackageUrl = null, string Notes = "");
     private sealed record PreparedUpdate(ReleaseAsset Asset, string Path);
     private static PreparedUpdate? _prepared;
     private static ReleaseAsset? _latest;
     private static readonly Island.Core.ReleaseReminder Reminder = new(
         LocalDataStore.ReadProtected<Island.Core.ReleaseReminderSettings>, LocalDataStore.WriteProtected);
 
-    internal static Task WatchAsync(Action<Version> show, CancellationToken cancellation) =>
+    private static UpdateCard? _offer;
+    private static UpdateCard? _active;
+    internal static bool HasUpdate => _latest is not null || _prepared is not null;
+    internal static event Action? BadgeChanged;
+    internal Action BeginDownload { get; }
+
+    internal static Task WatchAsync(Window host, Action download, CancellationToken cancellation) =>
         Reminder.RunAsync(async token =>
         {
             string? credential;
@@ -48,8 +54,47 @@ internal sealed class ReleaseSettings : StackPanel
             if (token.IsCancellationRequested || !Reminder.Enabled || result.Asset is not { } asset) return;
             _latest = asset;
             PreparedChanged?.Invoke();
-            if (_prepared is null) Reminder.Notify(Current, asset.Version, show);
+            BadgeChanged?.Invoke();
+            if (_prepared is not null || InstallGate.CurrentCount == 0 || _offer is not null ||
+                !Reminder.ShouldPrompt(Current, asset.Version, DateTimeOffset.UtcNow)) return;
+            var notes = asset.FromGitLab ? asset.Notes : await GitHubNotesAsync(asset.Version, token);
+            if (token.IsCancellationRequested || !Reminder.Enabled || _latest != asset || _prepared is not null ||
+                InstallGate.CurrentCount == 0) return;
+            void Decide(bool skip)
+            {
+                try { Reminder.Decide(asset.Version, skip ? null : DateTimeOffset.UtcNow.AddHours(6)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+                {
+                    MessageBox.Show("无法保存提醒偏好，下次检查时可能再次提醒。","版本与更新");
+                }
+                _offer?.Close();
+            }
+            _offer = UpdateCard.Offer(host, Current, asset.Version, asset.FromGitLab ? "GitLab" : "GitHub",
+                asset.Size / 1048576d, notes, () => { _offer?.Close(); download(); }, Decide);
+            _offer.Closed += (_, _) => _offer = null;
+            _offer.Show();
         }, cancellation);
+
+    private static async Task<string> GitHubNotesAsync(Version version, CancellationToken cancellation)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            using var response = await OpenDownloadAsync(
+                $"https://api.github.com/repos/Myjianglai/WindowsIsland/releases/tags/v{version}", null, timeout.Token);
+            if (!response.IsSuccessStatusCode) return "";
+            using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token),
+                cancellationToken: timeout.Token);
+            return Description(doc.RootElement, "body");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or OperationCanceledException)
+        { return ""; }
+    }
+
+    private static string Description(JsonElement release, string field) =>
+        release.ValueKind == JsonValueKind.Object && release.TryGetProperty(field, out var value) &&
+        value.ValueKind == JsonValueKind.String && value.GetString() is string text ? text[..Math.Min(6000, text.Length)] : "";
 
     private static event Action? PreparedChanged;
 
@@ -113,7 +158,7 @@ internal sealed class ReleaseSettings : StackPanel
         SettingsRows.StyleToggle(automatic, "自动检查并提醒新版本");
         automatic.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(automatic, Dock.Right);
-        var help = Note("启动后检查，之后每 6 小时检查一次。每个版本只提醒一次，由你决定是否安装。");
+        var help = Note("启动后检查，之后每 6 小时检查一次。稍后提醒将延后 6 小时，跳过只对当前新版生效。");
         help.Margin = new Thickness(0, 5, 14, 0);
         var reminder = new DockPanel { Children = { automatic, new StackPanel { Children =
         {
@@ -151,17 +196,17 @@ internal sealed class ReleaseSettings : StackPanel
 
         automatic.Click += (_, _) =>
         {
-            try { Reminder.SetEnabled(automatic.IsChecked == true); }
+            try { Reminder.SetEnabled(automatic.IsChecked == true); if (!Reminder.Enabled) _offer?.Close(); }
             catch (Exception) { automatic.IsChecked = Reminder.Enabled; status.Text = "无法保存自动检查设置。"; }
         };
 
         void RefreshActions()
         {
-            check.IsEnabled = !busy;
+            check.IsEnabled = !busy && _active is null;
             tokenInput.IsEnabled = saveToken.IsEnabled = !busy;
             clearToken.IsEnabled = !busy && token is not null;
-            install.IsEnabled = !busy && (available is not null || _prepared is not null);
-            install.Content = _prepared is null ? "下载更新" : "安装并重启";
+            install.IsEnabled = _active is not null || (!busy && (available is not null || _prepared is not null));
+            install.Content = _active is not null ? "查看更新" : _prepared is null ? "下载更新" : "安装并重启";
         }
         void ShowPrepared()
         {
@@ -189,7 +234,7 @@ internal sealed class ReleaseSettings : StackPanel
                 else LocalDataStore.WriteProtected(GitLabTokenFile, value);
                 token = value;
                 tokenInput.Clear();
-                _latest = available = null;
+                available = null;
                 tokenStatus.Text = value is null ? "已移除 GitLab 令牌。" : "令牌已加密保存。点击「检查更新」验证访问权限。";
                 RefreshActions();
             }
@@ -218,14 +263,16 @@ internal sealed class ReleaseSettings : StackPanel
         };
         check.Click += async (_, _) =>
         {
+            _offer?.Close();
             busy = true;
             RefreshActions();
-            _latest = available = null;
+            available = null;
             status.Text = "正在检查发布版本…";
             try
             {
                 var result = await CheckAsync(token);
                 _latest = available = result.Asset;
+                BadgeChanged?.Invoke();
                 status.Text = result.Message;
             }
             catch (OperationCanceledException) { status.Text = "检查超时。可重试或打开发布页。"; }
@@ -236,22 +283,42 @@ internal sealed class ReleaseSettings : StackPanel
             finally
             {
                 busy = false;
-                ShowPrepared();
+                RefreshActions();
             }
+        };
+        BeginDownload = () =>
+        {
+            ShowPrepared();
+            if (install.IsEnabled) install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         };
         install.Click += async (_, _) =>
         {
+            if (_active is not null)
+            {
+                _active.Show();
+                _active.Activate();
+                return;
+            }
             if ((_prepared?.Asset ?? available) is not { } asset || !InstallGate.Wait(0)) return;
             busy = true;
             RefreshActions();
             string? path = null;
+            _offer?.Close();
             bool started = false;
+            bool cancelled = false;
+            UpdateCard? progressWindow = null;
             try
             {
                 if (_prepared is null)
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(16));
                     path = ReleaseInstaller.PrepareDownload();
+                    progressWindow = UpdateCard.Download(asset.Version, asset.Size / 1048576d,
+                        () => { cancelled = true; timeout.Cancel(); });
+                    _active = progressWindow;
+                    progressWindow.Closed += (_,_) => { _active = null; RefreshActions(); };
+                    progressWindow.Show();
+                    RefreshActions();
                     downloadBar.Value = 0;
                     downloadBar.Visibility = Visibility.Visible;
                     status.Text = $"正在下载 v{asset.Version} · 0%";
@@ -260,11 +327,13 @@ internal sealed class ReleaseSettings : StackPanel
                     var progress = new Progress<int>(percent =>
                     {
                         if (!downloading) return;
+                        progressWindow?.Progress(percent);
                         downloadBar.Value = percent;
                         status.Text = $"正在下载 v{asset.Version} · {percent}%（{totalMiB * percent / 100:0.0} / {totalMiB:0.0} MB）";
                     });
                     try { await DownloadAsync(asset, path, token, progress, timeout.Token); }
                     finally { downloading = false; }
+                    timeout.Token.ThrowIfCancellationRequested();
                     var fileVersion = FileVersionInfo.GetVersionInfo(path).ProductVersion?.Split('+', 2)[0];
                     if (!Version.TryParse(fileVersion, out var actual) || actual != asset.Version)
                         throw new InvalidDataException("Unexpected executable version.");
@@ -272,11 +341,21 @@ internal sealed class ReleaseSettings : StackPanel
                     path = null;
                     downloadBar.Value = 100;
                     status.Text = $"v{asset.Version} 已下载并校验，可以安装并重启。";
-                    if (Window.GetWindow(this) is not { IsVisible: true } owner ||
-                        MessageBox.Show(owner, $"v{asset.Version} 已下载并校验。是否立即安装并重启灵动岛？",
-                            "更新已就绪", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
-                        return;
+                    progressWindow.Close();
+                    progressWindow = null;
                 }
+                var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                bool confirmed = false;
+                var ready = UpdateCard.Ready(asset.Version, asset.Size / 1048576d, () =>
+                {
+                    confirmed = true;
+                    _active?.Close();
+                });
+                ready.Closed += (_,_) => { _active = null; decision.TrySetResult(confirmed); };
+                _active = ready;
+                ready.Show();
+                RefreshActions();
+                if (!await decision.Task) return;
                 if (!File.Exists(_prepared.Path))
                 {
                     _prepared = null;
@@ -295,7 +374,7 @@ internal sealed class ReleaseSettings : StackPanel
             }
             catch (OperationCanceledException)
             {
-                status.Text = "下载超时，可以重试。";
+                status.Text = cancelled ? "已取消下载。" : "下载超时，可以重试。";
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or Win32Exception or CryptographicException or FormatException)
             {
@@ -308,6 +387,8 @@ internal sealed class ReleaseSettings : StackPanel
                     try { File.Delete(path); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
+                progressWindow?.Close();
+                _active = null;
                 InstallGate.Release();
                 if (!started)
                 {
@@ -354,6 +435,7 @@ internal sealed class ReleaseSettings : StackPanel
         var cancellationToken = timeout.Token;
         Version? latest = null;
         string? manifest = null, package = null;
+        string notes = "";
         for (int page = 1; ; page++)
         {
             using var response = await OpenDownloadAsync($"{GitLabApi}/releases?per_page=50&page={page}", token, cancellationToken);
@@ -370,6 +452,7 @@ internal sealed class ReleaseSettings : StackPanel
                 {
                     if (latest is not null && latest >= version) continue;
                     latest = version;
+                    notes = Description(release, "description");
                     manifest = UploadUrl(release, "update.json");
                     package = UploadUrl(release, "Island.exe");
                 }
@@ -384,7 +467,7 @@ internal sealed class ReleaseSettings : StackPanel
         var asset = await ReadReleaseAsync($"{GitLabApi}/releases/v{latest}/downloads/update.json", true, token, cancellationToken);
         if (asset is null && manifest is not null)
             asset = await ReadReleaseAsync(manifest, true, token, cancellationToken);
-        return asset?.Version == latest ? asset with { PackageUrl = package } : null;
+        return asset?.Version == latest ? asset with { PackageUrl = package, Notes = notes } : null;
     }
 
     private static string? UploadUrl(JsonElement release, string file)

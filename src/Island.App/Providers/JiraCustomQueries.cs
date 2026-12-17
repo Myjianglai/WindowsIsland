@@ -89,6 +89,25 @@ internal static class JiraQueryText
 internal sealed record JiraTotalValue(string Label, decimal Number, string Unit);
 internal sealed record JiraTotalLine(string Title, JiraTotalValue[] Values, string? Error);
 
+internal sealed record JiraTotalField(string Id, string Label, string Unit, bool Visible = true, bool CountFilled = false)
+{
+    public string Key => CountFilled ? "filled:" + Id : Id;
+    public string DisplayName => CountFilled ? Label + " · 非空" : Label;
+
+    public static JiraTotalField FromColumn(string id, string title, string? type, bool visible)
+    {
+        int index = Array.IndexOf(JiraTotalGroup.Keys, id);
+        if (index >= 0) return new(id, JiraTotalGroup.Labels[index], id == "count" ? "条" : "h", visible);
+        bool numeric = type?.ToLowerInvariant() is "number" or "integer" or "long" or "float" or "double"
+            or "decimal" or "int" or "duration" or "numeric";
+        string unit = id is "timespent" or "timeestimate" or "timeoriginalestimate" or "aggregatetimespent"
+            or "aggregatetimeestimate" or "aggregatetimeoriginalestimate" ? "秒" : "";
+        return new(id, title, numeric ? unit : "条", visible, !numeric);
+    }
+
+    public static JiraTotalField[] BuiltIn => JiraTotalGroup.Keys.Select(id => FromColumn(id, id, null, true)).ToArray();
+}
+
 internal sealed record JiraTotalGroup(string Name, string Condition, string[] Fields)
 {
     public static readonly string[] Keys = ["customfield_10110", "customfield_10300", "customfield_10200",
@@ -99,21 +118,29 @@ internal sealed record JiraTotalGroup(string Name, string Condition, string[] Fi
     private static string FileName(string account) => "jira-task-totals-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account.ToUpperInvariant()))) + ".json";
 
-    public static JiraTotalGroup[] Load(string account) =>
-        Island.App.Persistence.LocalDataStore.ReadProtected<JiraTotalGroup[]>(FileName(account)) ?? Defaults;
-
-    public static void Save(string account, JiraTotalGroup[] groups)
+    public static JiraTotalGroup[] VisibleDefaults(System.Collections.Generic.IEnumerable<JiraTotalField> columns)
     {
-        Validate(groups);
+        var keys = Defaults[0].Fields.Intersect(columns.Where(f => f.Visible).Select(f => f.Key)).ToArray();
+        return [new("", "", keys.Length > 0 ? keys : ["count"])];
+    }
+
+    public static JiraTotalGroup[] Load(string account, JiraTotalGroup[]? fallback = null) =>
+        Island.App.Persistence.LocalDataStore.ReadProtected<JiraTotalGroup[]>(FileName(account)) ?? fallback ?? Defaults;
+
+    public static void Save(string account, JiraTotalGroup[] groups, JiraTotalField[]? columns = null)
+    {
+        Validate(groups, columns);
         Island.App.Persistence.LocalDataStore.WriteProtected(FileName(account), groups);
     }
 
-    public static void Validate(JiraTotalGroup[] groups)
+    public static void Validate(JiraTotalGroup[] groups, JiraTotalField[]? columns = null)
     {
+        var allowed = (columns ?? JiraTotalField.BuiltIn).Select(field => field.Key).ToHashSet();
         if (groups.Length == 0) throw new ArgumentException("请至少保留一组合计。");
         foreach (var group in groups)
         {
-            if (group.Fields.Length == 0 || group.Fields.Except(Keys).Any()) throw new ArgumentException("每组至少选择一个合计字段。");
+            if (group.Fields.Length == 0) throw new ArgumentException("每组至少选择一个合计字段。");
+            if (group.Fields.Any(key => !allowed.Contains(key))) throw new ArgumentException("列表字段已变化，请重新选择合计字段。");
             if (group.Condition.Length > 0) Combine("project = X", group.Condition);
         }
     }

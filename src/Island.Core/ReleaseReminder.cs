@@ -1,6 +1,7 @@
 namespace Island.Core;
 
-public sealed record ReleaseReminderSettings(bool Enabled = true, string? LastNotified = null);
+public sealed record ReleaseReminderSettings(bool Enabled = true, string? LastNotified = null,
+    string? SkippedVersion = null, string? DeferredVersion = null, DateTimeOffset? RemindAfter = null);
 
 public sealed class ReleaseReminder
 {
@@ -8,6 +9,23 @@ public sealed class ReleaseReminder
     private readonly Action<string, ReleaseReminderSettings> _write;
     private ReleaseReminderSettings _state;
     public bool Enabled => _state.Enabled;
+
+    // Windows uses explicit choices. A legacy balloon delivery attempt is not an acknowledgement.
+    public bool ShouldPrompt(Version current, Version candidate, DateTimeOffset now) =>
+        Enabled && candidate > current && _state.SkippedVersion != candidate.ToString() &&
+        !(_state.DeferredVersion == candidate.ToString() && _state.RemindAfter > now);
+
+    public void Decide(Version candidate, DateTimeOffset? remindAfter)
+    {
+        var next = _state with
+        {
+            SkippedVersion = remindAfter is null ? candidate.ToString() : null,
+            DeferredVersion = remindAfter is null ? null : candidate.ToString(),
+            RemindAfter = remindAfter
+        };
+        _write(FileName, next);
+        _state = next;
+    }
 
     public ReleaseReminder(Func<string, ReleaseReminderSettings?> read, Action<string, ReleaseReminderSettings> write)
     {

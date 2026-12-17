@@ -209,7 +209,17 @@ internal sealed class ExpandedTabs : DockPanel
         var refresh = IconButton("刷新额度和 Jira 三段式工时", PanelIcons.Refresh());
         refresh.IsEnabled = refreshQuota is not null;
         refresh.Click += (_, _) => refreshQuota?.Invoke();
-        var settingsButton = IconButton("设置", PanelIcons.Settings());
+        var badge = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(Color.FromRgb(255,83,92)), HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0,-3,-3,0), IsHitTestVisible = false };
+        var settingsButton = IconButton("设置", new Grid { Children = { PanelIcons.Settings(), badge } });
+        void SyncBadge()
+        {
+            badge.Visibility = ReleaseSettings.HasUpdate ? Visibility.Visible : Visibility.Collapsed;
+            settingsButton.ToolTip = ReleaseSettings.HasUpdate ? "设置 · 有可用更新" : "设置";
+        }
+        settingsButton.Loaded += (_,_) => { ReleaseSettings.BadgeChanged += SyncBadge; SyncBadge(); };
+        settingsButton.Unloaded += (_,_) => ReleaseSettings.BadgeChanged -= SyncBadge;
         settingsButton.Click += (_, _) => openSettings();
         Button JiraShortcut(string title, Action open)
         {

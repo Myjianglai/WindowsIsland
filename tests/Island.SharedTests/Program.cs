@@ -25,6 +25,15 @@ reminder.SetEnabled(false);
 Check(!MakeReminder().Notify(currentRelease,new Version(1,2,0),ShowRelease),"关闭自动更新提醒后不推送");
 reminder.SetEnabled(true);
 Check(MakeReminder().Notify(currentRelease,new Version(1,2,0),ShowRelease)&&alertsShown==2,"再次发布新版本时恢复提醒");
+var prompt = MakeReminder();
+var now = DateTimeOffset.UtcNow;
+Check(prompt.ShouldPrompt(currentRelease,nextRelease,now),"旧版气泡记录不能代替用户选择");
+prompt.Decide(nextRelease,now.AddHours(6));
+Check(!MakeReminder().ShouldPrompt(currentRelease,nextRelease,now) && MakeReminder().ShouldPrompt(currentRelease,nextRelease,now.AddHours(6)),"稍后提醒重启后保留并按期恢复");
+prompt.Decide(nextRelease,null);
+Check(!MakeReminder().ShouldPrompt(currentRelease,nextRelease,now.AddDays(1)) && MakeReminder().ShouldPrompt(currentRelease,new Version(1,2,0),now),"跳过仅对选中的版本有效");
+prompt.SetEnabled(false);
+Check(!MakeReminder().ShouldPrompt(currentRelease,new Version(1,3,0),now),"关闭自动检查时不显示更新卡片");
 var previewShortcut=new Island.Core.IslandInteraction{Trigger="悬停预览"};
 Check(previewShortcut.RequiresPreviewKey() && !previewShortcut.PreviewKeyDown(false,false,false) && previewShortcut.PreviewKeyDown(true,false,false),"旧版悬停预览迁移为 Shift 触发");
 Check(!(previewShortcut with {PreviewKey="Ctrl"}).PreviewKeyDown(true,true,false) && (previewShortcut with {PreviewKey="Alt"}).PreviewKeyDown(false,false,true),"预览快捷键可选且不拦截组合键");
@@ -409,6 +418,31 @@ Check(JiraTotalGroup.Combine("project = A OR project = B ORDER BY updated DESC",
 Check(JiraTotalGroup.Combine("ORDER BY key DESC","summary ~ \"order by\"") == "(summary ~ \"order by\") ORDER BY key DESC","仅排序的列表支持条件和引号");
 JiraTotalGroup.Save("totals-a",[new("完成","status = Closed",["count"])]);
 Check(JiraTotalGroup.Load("totals-a")[0].Name == "完成" && JiraTotalGroup.Load("totals-b")[0].Fields.Length == 3,"合计规则按账号保存");
+var listFields = JiraTotalField.BuiltIn.Concat(new[] {
+    JiraTotalField.FromColumn("customfield_99999","故事点","number",true),
+    JiraTotalField.FromColumn("assignee","经办人","user",true),
+    JiraTotalField.FromColumn("fixVersions","解决版本","array:version",true)
+}).ToArray();
+JiraTotalGroup.Save("dynamic-totals",[new("迭代","",["customfield_99999","filled:assignee","filled:fixVersions","count"])],listFields);
+int dynamicRequests=0;
+using (var dynamicHttp = new HttpClient(new JiraTestHandler(request =>
+{
+    dynamicRequests++;
+    var url = Uri.UnescapeDataString(request.RequestUri!.Query);
+    if (!url.Contains("fields=customfield_99999,assignee,fixVersions") || url.Contains("filled:")) throw new Exception("字段映射错误");
+    return url.Contains("startAt=0&")
+        ? """{"total":3,"issues":[{"key":"T-1","fields":{"customfield_99999":2.125,"assignee":{"name":"a"},"fixVersions":[{"id":"1"},{"id":"2"}]}},{"key":"T-2","fields":{"customfield_99999":null,"assignee":null,"fixVersions":[]}}]}"""
+        : """{"total":3,"issues":[{"key":"T-3","fields":{"customfield_99999":"-0.25","assignee":{"name":"b"}}}]}""";
+})) { BaseAddress = new Uri(JiraClient.Site+"/") })
+{
+    var client = new JiraClient(new JiraCredentials("u","fixture-only"),dynamicHttp);
+    var line = (await client.TaskTotals("project = T",JiraTotalGroup.Load("dynamic-totals"),false,default,listFields)).Single();
+    Check(dynamicRequests==2 && line.Values.First()==new JiraTotalValue("故事点",1.875m,""),"自定义数值列跨页求和，保留精度和负数，不附加工时单位");
+    Check(line.Values.Select(v=>v.Number).SequenceEqual(new decimal[]{1.875m,2,1,3}),"人员、多选字段按非空任务计数，空值和空数组不计");
+    Check(JiraTotalGroup.VisibleDefaults(listFields.Where(f=>f.Id=="count"))[0].Fields.SequenceEqual(new[]{"count"}),"隐藏全部计划工时列时默认仅计任务数");
+    var missing = await client.TaskTotals("project = T",[new("已移除","",["missing"]),new("其他","",["count"])],true,default,listFields);
+    Check(missing[0].Error!=null && missing[1].Values.Single().Number==0,"已删除字段仅影响所在合计分组");
+}
 int totalRequests = 0;
 using (var totalsHttp = new HttpClient(new JiraTestHandler(request =>
 {

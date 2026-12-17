@@ -102,15 +102,30 @@ internal sealed class JiraClient
         return new(id,Text(result["name"]),JiraQueryText.Validate(Text(result["jql"])));
     }
 
-    public async Task<JiraTotalLine[]> TaskTotals(string jql, JiraTotalGroup[] groups, bool empty, CancellationToken cancellation)
+    public async Task<JiraTotalLine[]> TaskTotals(string jql, JiraTotalGroup[] groups, bool empty, CancellationToken cancellation,
+        JiraTotalField[]? columns = null)
     {
-        JiraTotalGroup.Validate(groups);
+        var catalog = (columns ?? JiraTotalField.BuiltIn).ToDictionary(field => field.Key);
+        var valid = groups.Select((group,index) => (group,index))
+            .Where(item => item.group.Fields.All(catalog.ContainsKey)).ToArray();
+        if (valid.Length > 0) JiraTotalGroup.Validate(valid.Select(item => item.group).ToArray(), columns);
+        static bool Filled(JsonNode? value) => value switch
+        {
+            null => false,
+            JsonArray array => array.Count != 0,
+            JsonObject obj => obj.Count != 0,
+            _ => !string.IsNullOrWhiteSpace(Text(value))
+        };
         var lines = new JiraTotalLine[groups.Length];
-        foreach (var batch in groups.Select((group, index) => (group, index)).GroupBy(item => item.group.Condition))
+        for (int i = 0; i < groups.Length; i++)
+            if (!groups[i].Fields.All(catalog.ContainsKey))
+                lines[i] = new(groups[i].Name.Length > 0 ? groups[i].Name : $"合计 {i+1}", [],
+                    "列配置已变化，请重新选择合计字段。");
+        foreach (var batch in valid.GroupBy(item => item.group.Condition))
         {
             cancellation.ThrowIfCancellationRequested();
             var keys = batch.SelectMany(item => item.group.Fields).Distinct().ToArray();
-            var fields = keys.Where(key => key != "count").ToArray();
+            var fields = keys.Where(key => key != "count").Select(key => catalog[key]).ToArray();
             var totals = keys.ToDictionary(key => key, _ => 0m);
             string? error = null;
             try
@@ -118,9 +133,13 @@ internal sealed class JiraClient
                 var query = JiraTotalGroup.Combine(jql, batch.Key);
                 if (!empty)
                 {
-                    await foreach (var issue in SearchHourIssues(query, fields.Length == 0 ? "key" : string.Join(",", fields), cancellation))
+                    await foreach (var issue in SearchHourIssues(query, fields.Length == 0 ? "key" : string.Join(",", fields.Select(field => field.Id).Distinct()), cancellation))
                     {
-                        foreach (var field in fields) totals[field] += ReadHours(issue["fields"]?[field]);
+                        foreach (var field in fields)
+                        {
+                            var value = issue["fields"]?[field.Id];
+                            totals[field.Key] += field.CountFilled ? (Filled(value) ? 1m : 0m) : ReadHours(value);
+                        }
                         if (totals.ContainsKey("count")) totals["count"]++;
                     }
                 }
@@ -133,7 +152,7 @@ internal sealed class JiraClient
             {
                 string title = group.Name.Length > 0 ? group.Name : group.Condition.Length == 0 ? "全部结果合计" : $"条件合计 {index + 1}";
                 lines[index] = new(title, error == null ? group.Fields.Select(key => new JiraTotalValue(
-                    JiraTotalGroup.Labels[Array.IndexOf(JiraTotalGroup.Keys,key)], totals[key], key == "count" ? "条" : "h")).ToArray() : [], error);
+                    catalog[key].DisplayName, totals[key], catalog[key].Unit)).ToArray() : [], error);
             }
         }
         return lines;

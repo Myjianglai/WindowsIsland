@@ -18,6 +18,7 @@ namespace Island.App.UI;
 internal sealed class SettingsWindow : Window
 {
     public Action? ShowUpdateSettings { get; private set; }
+    public Action? DownloadUpdate { get; private set; }
     public Action? ShowMessageSettings { get; private set; }
     public Action? ShowCalendarSettings { get; private set; }
     public event Action? ExitRequested;
@@ -329,7 +330,9 @@ internal sealed class SettingsWindow : Window
             keywords: "Jira 搜索 筛选 开发人 工单 字段 默认值");
         navigationTarget = pinnedNavigation;
         category = null;
-        var updates = AddPage("版本与更新", "refresh-cw", SettingsCards.Page(new ReleaseSettings(() => ExitRequested?.Invoke())),
+        var releasePage = new ReleaseSettings(() => ExitRequested?.Invoke());
+        DownloadUpdate = releasePage.BeginDownload;
+        var updates = AddPage("版本与更新", "refresh-cw", SettingsCards.Page(releasePage),
             keywords: "下载 检查更新 安装 自动提醒");
         ShowUpdateSettings = () => updates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         AddPage("问题反馈", "message-circle", feedback, keywords: "建议 Bug Issue GitLab");

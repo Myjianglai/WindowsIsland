@@ -1106,14 +1106,18 @@ internal sealed partial class JiraTasksView : DockPanel
     private void EditTotals()
     {
         if (_username is not { } account) { _feedback.Text = "请先登录 Jira。"; return; }
-        var dialog = CreateTotalsDialog(account, IslandPreferences.Load());
+        var dialog = CreateTotalsDialog(account, IslandPreferences.Load(), _totalFields.ToArray());
         dialog.Owner = Window.GetWindow(this);
         if (dialog.ShowDialog() == true && _appliedJql is { } applied && !_closed)
             _ = UpdateTotals(new JiraClient(), applied, _total);
     }
 
-    internal static Window CreateTotalsDialog(string account, IslandPreferences preferences)
+    private readonly List<JiraTotalField> _totalFields = [];
+
+    internal static Window CreateTotalsDialog(string account, IslandPreferences preferences, JiraTotalField[]? columns = null)
     {
+        columns ??= JiraTotalField.BuiltIn;
+        var defaults = JiraTotalGroup.VisibleDefaults(columns);
         var dialog = new Window
         {
             Title = "自定义合计", WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -1130,7 +1134,7 @@ internal sealed partial class JiraTasksView : DockPanel
         SetDock(add, Dock.Right);
         var heading = ExpandedTabs.Label("合计规则", 20);
         heading.FontWeight = FontWeights.SemiBold;
-        var hint = ExpandedTabs.Label("统计当前筛选的全部页，每组可单独限定范围。", 12, IslandTheme.Muted);
+        var hint = ExpandedTabs.Label("按列表显示列统计全部页。数值列求和，其他列统计有值的任务数。", 12, IslandTheme.Muted);
         hint.Margin = new Thickness(0,5,0,0);
         hint.TextWrapping = TextWrapping.Wrap;
         var header = new DockPanel { Margin = new Thickness(0,0,0,16),
@@ -1188,23 +1192,63 @@ internal sealed partial class JiraTasksView : DockPanel
             var count = ExpandedTabs.Label("", 12, "JiraActionBlue");
             SetDock(count, Dock.Right);
             panel.Children.Add(new DockPanel { Margin = new Thickness(0,16,0,6),
-                Children = { count, ExpandedTabs.Label("展示字段", 13) } });
-            var fields = new UniformGrid { Columns = 4, Margin = new Thickness(-3,0,-3,-3) };
-            var boxes = JiraTotalGroup.Labels.Select((label,index) => new CheckBox { Content = label,
-                IsChecked = group.Fields.Contains(JiraTotalGroup.Keys[index]) }).ToArray();
-            void UpdateCount() => count.Text = $"已选 {boxes.Count(box => box.IsChecked == true)} / {boxes.Length}";
-            foreach (var box in boxes.Take(3).Append(boxes[^1]).Concat(boxes.Skip(3).Take(3)))
+                Children = { count, ExpandedTabs.Label("合计字段", 13) } });
+            var options = columns.Where(f => f.Visible || group.Fields.Contains(f.Key)).ToArray();
+            var removed = group.Fields.Except(options.Select(f => f.Key)).ToArray();
+            if (removed.Length > 0)
             {
-                box.SetResourceReference(StyleProperty, "JiraTotalField");
-                box.Click += (_, _) => UpdateCount();
-                fields.Children.Add(box);
+                var warning = ExpandedTabs.Label($"已失效字段：{string.Join("、",removed)}。保存后将移除。",12,IslandTheme.Alert);
+                warning.TextWrapping = TextWrapping.Wrap;
+                panel.Children.Add(warning);
             }
+            var boxes = new Dictionary<string, CheckBox>();
+            var search = new TextBox { Tag = "搜索列名或字段 ID", Margin = new Thickness(0,3,0,10) };
+            search.SetResourceReference(StyleProperty, "JiraFormInput");
+            AutomationProperties.SetName(search, "搜索合计字段");
+            panel.Children.Add(search);
+            void UpdateCount() => count.Text = $"已选 {boxes.Values.Count(box => box.IsChecked == true)} / {boxes.Count}";
+            var sections = new List<(StackPanel Stack, JiraTotalField[] Fields)>();
+            void AddSection(string caption, JiraTotalField[] items)
+            {
+                if (items.Length == 0) return;
+                var fields = new WrapPanel { Margin = new Thickness(-3,3,-3,8) };
+                foreach (var field in items)
+                {
+                    var label = field.Label + (options.Count(f => f.Label == field.Label) > 1 ? $" ({field.Id})" : "");
+                    var box = new CheckBox { Content = label, IsChecked = group.Fields.Contains(field.Key),
+                        Width = Math.Clamp(62 + label.Length * 13, 130, 340), ToolTip = $"{field.Label} · {field.Id}" };
+                    box.SetResourceReference(StyleProperty, "JiraTotalField");
+                    box.Click += (_, _) => UpdateCount();
+                    fields.Children.Add(box);
+                    boxes.Add(field.Key, box);
+                }
+                var section = new StackPanel { Children = { ExpandedTabs.Label(caption, 12, IslandTheme.Muted), fields } };
+                sections.Add((section,items));
+                panel.Children.Add(section);
+            }
+            AddSection("数值求和与任务数", options.Where(f => f.Visible && !f.CountFilled).ToArray());
+            AddSection("非空计数 · 每张任务最多计一次", options.Where(f => f.Visible && f.CountFilled).ToArray());
+            AddSection("已隐藏的列 · 取消勾选可移除", options.Where(f => !f.Visible).ToArray());
+            var empty = ExpandedTabs.Label("没有匹配的列",12,IslandTheme.Muted);
+            empty.Visibility = Visibility.Collapsed;
+            panel.Children.Add(empty);
+            search.TextChanged += (_,_) =>
+            {
+                var filter = search.Text.Trim();
+                foreach (var (stack, items) in sections)
+                {
+                    foreach (var field in items)
+                        boxes[field.Key].Visibility = field.Label.Contains(filter,StringComparison.OrdinalIgnoreCase) ||
+                            field.Id.Contains(filter,StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
+                    stack.Visibility = items.Any(f => boxes[f.Key].Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
+                }
+                empty.Visibility = sections.Any(x => x.Stack.Visibility == Visibility.Visible) ? Visibility.Collapsed : Visibility.Visible;
+            };
             UpdateCount();
-            panel.Children.Add(fields);
             list.Children.Add(card);
-            dialog.Height = Math.Min(SystemParameters.WorkArea.Height, list.Children.Count > 1 ? 770 : 484);
+            dialog.Height = Math.Min(SystemParameters.WorkArea.Height, list.Children.Count > 1 ? 800 : 690);
             JiraTotalGroup Read() => new(name.Text.Trim(), condition.Text.Trim(),
-                JiraTotalGroup.Keys.Where((_,index) => boxes[index].IsChecked == true).ToArray());
+                group.Fields.Concat(boxes.Keys).Distinct().Where(key => boxes.TryGetValue(key, out var box) && box.IsChecked == true).ToArray());
             readers.Add(Read);
             remove.Click += (_, _) => { list.Children.Remove(card); readers.Remove(Read);
                 badges.Remove(badge);
@@ -1218,16 +1262,16 @@ internal sealed partial class JiraTasksView : DockPanel
             list.Children.Clear();
             foreach (var group in groups) AddGroup(group);
         }
-        try { Populate(JiraTotalGroup.Load(account)); }
-        catch (Exception) { Populate(JiraTotalGroup.Defaults); ShowError("读取配置失败，已载入默认值。"); }
+        try { Populate(JiraTotalGroup.Load(account, defaults)); }
+        catch (Exception) { Populate(defaults); ShowError("读取配置失败，已载入默认值。"); }
         add.Click += (_, _) => { AddGroup(new("", "", ["count"])); scroll.ScrollToEnd(); };
-        reset.Click += (_, _) => Populate(JiraTotalGroup.Defaults);
+        reset.Click += (_, _) => Populate(defaults);
         cancel.Click += (_, _) => dialog.Close();
         save.Click += (_, _) =>
         {
             try
             {
-                JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray());
+                JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray(), columns);
                 dialog.DialogResult = true;
             }
             catch (Exception ex) { ShowError(ex.Message); }
@@ -1245,11 +1289,12 @@ internal sealed partial class JiraTasksView : DockPanel
         else _totals.Children.Add(ExpandedTabs.Label("正在计算合计…", 12, IslandTheme.Muted));
         try
         {
-            var groups = _username is null ? JiraTotalGroup.Defaults : JiraTotalGroup.Load(_username);
+            var defaults = JiraTotalGroup.VisibleDefaults(_totalFields);
+            var groups = _username is null ? defaults : JiraTotalGroup.Load(_username, defaults);
             bool custom = groups.Length != 1 || groups[0].Name.Length > 0 || groups[0].Condition.Length > 0 ||
                 !groups[0].Fields.SequenceEqual(JiraTotalGroup.Defaults[0].Fields);
             JiraTotalGroup[] requested = _standalone && custom ? [..groups, JiraTotalGroup.Defaults[0]] : groups;
-            var total = await client.TaskTotals(jql, requested, count == 0, request.Token);
+            var total = await client.TaskTotals(jql, requested, count == 0, request.Token, _totalFields.ToArray());
             if (!request.IsCancellationRequested)
             {
                 _totals.Children.Clear();
@@ -1265,7 +1310,7 @@ internal sealed partial class JiraTasksView : DockPanel
                     foreach (var value in line.Values)
                     {
                         if (_standalone) { row.Children.Add(TotalBadge(value)); continue; }
-                        var number = ExpandedTabs.Label($"{value.Number:0.##} {value.Unit}", 14, "JiraActionBlue");
+                        var number = ExpandedTabs.Label($"{value.Number:G29} {value.Unit}".TrimEnd(), 14, "JiraActionBlue");
                         number.FontWeight = FontWeights.SemiBold;
                         number.Margin = new Thickness(6,0,18,0);
                         var label = ExpandedTabs.Label(value.Label, 12, IslandTheme.Muted);
@@ -1403,13 +1448,21 @@ internal sealed partial class JiraTasksView : DockPanel
             ("问题类型", nameof(JiraTaskRow.Type), 100), ("设计人", nameof(JiraTaskRow.Designer), 100),
             ("计划测试工时", nameof(JiraTaskRow.PlannedTest), 104), ("实际测试工时", nameof(JiraTaskRow.ActualTest), 104)
         ];
+        _totalFields.Clear();
+        _totalFields.Add(JiraTotalField.FromColumn("count", "任务数", null, true));
         foreach (var pair in columns.Zip(JiraFieldSettings.DefaultColumns))
         {
-            if (_rules.GetValueOrDefault(pair.Second)?.Visible == false) continue;
+            var rule = _rules.GetValueOrDefault(pair.Second);
+            if (pair.Second != "key")
+                _totalFields.Add(JiraTotalField.FromColumn(pair.Second, pair.First.Title, rule?.Type, rule?.Visible != false));
+            if (rule?.Visible == false) continue;
             AddColumn(pair.First.Title, pair.First.Member, pair.First.Width, _rules.GetValueOrDefault(pair.Second)?.ColumnDefaultValue);
         }
-        foreach (var field in _rules.Values.Where(rule => rule.Visible && !JiraFieldSettings.DefaultColumns.Contains(rule.Id)))
-            AddColumn(field.Name, $"Extra[{field.Id}]", 150, field.ColumnDefaultValue);
+        foreach (var field in _rules.Values.Where(rule => !JiraFieldSettings.DefaultColumns.Contains(rule.Id)))
+        {
+            if (field.Id != "count") _totalFields.Add(JiraTotalField.FromColumn(field.Id, field.Name, field.Type, field.Visible));
+            if (field.Visible) AddColumn(field.Name, $"Extra[{field.Id}]", 150, field.ColumnDefaultValue);
+        }
         if (_grid.Columns.Count == 0) _grid.FrozenColumnCount = 0;
 
         void AddColumn(string title, string member, double width, string? fallback)
