@@ -92,9 +92,9 @@ internal sealed class IslandApplication : Application
             var updates = new NativeMenuItem("版本与更新");
             updates.Click += (_, _) => window.OpenUpdateSettings();
             if (smokeIndex < 0 && positionIndex < 0)
-                window.Opened += async (_, _) =>
+                window.Opened += (_, _) =>
                 {
-                    if (await window.HasMacUpdate()) updates.Header = "版本与更新 · 有新版本";
+                    _ = window.WatchMacUpdates(version => updates.Header = $"版本与更新 · v{version} 可用");
                 };
             var quit = new NativeMenuItem("退出");
             quit.Click += (_, _) => desktop.Shutdown();

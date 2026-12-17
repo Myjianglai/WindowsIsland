@@ -65,6 +65,20 @@ internal sealed partial class IslandWindow
             {
                 if (!_body.GetVisualDescendants().OfType<TextBox>().Any(box => box.Watermark as string == "填写任务主题"))
                     throw new Exception("Jira create must show a subject before fetching metadata");
+                var subject = _body.GetVisualDescendants().OfType<TextBox>().First(box => box.Watermark as string == "填写任务主题");
+                subject.Text = "未提交的草稿";
+                OpenJiraCreateWindow();
+                var popup = _jiraCreateWindow ?? throw new Exception("Jira create window missing");
+                OpenJiraCreateWindow();
+                popup.UpdateLayout();
+                if (_jiraCreateWindow != popup || !popup.GetVisualDescendants().Contains(subject))
+                    throw new Exception("Jira create window lost draft or duplicated");
+                popup.Close();
+                UpdateLayout();
+                if (_jiraCreateWindow != null || !_body.GetVisualDescendants().Contains(subject) || subject.Text != "未提交的草稿")
+                    throw new Exception("Jira create draft lost on return");
+                subject.Text = "";
+                Console.WriteLine("PASS Jira create pop-out and draft return");
                 _jiraCredentials = savedAccount;
             }
             expandedWidth ??= Width;
@@ -128,6 +142,13 @@ internal sealed partial class IslandWindow
         OpenSettings("常规");await Task.Delay(120);_settingsWindow!.UpdateLayout();
         using(var bitmap=new RenderTargetBitmap(new PixelSize((int)_settingsWindow.Width,(int)_settingsWindow.Height),new Vector(96,96)))
         {bitmap.Render((Visual)_settingsWindow.Content!);bitmap.Save(Path.Combine(directory,"settings.png"));}
+        for(_themeSection=0;_themeSection<Island.Core.DesignEditor.Look.Length;_themeSection++)
+        {RenderSettings("主题与配色");_settingsWindow.UpdateLayout();}
+        _themeSection=0;
+        for(_actionSection=0;_actionSection<Island.Core.DesignEditor.Behavior.Length;_actionSection++)
+        {RenderSettings("展开与贴边");_settingsWindow.UpdateLayout();}
+        _actionSection=0;
+        Console.WriteLine("PASS appearance and interaction settings");
         foreach(var section in new[]{"展开外观","待办与工时","日历","Jira","消息提醒","AI 会话","剪贴板与文件","版本与平台"})
         {RenderSettings(section);_settingsWindow.UpdateLayout();Console.WriteLine($"PASS settings {section}");}
         _settingsWindow.Close();OpenSettings("常规");_settingsWindow!.Close();
@@ -316,7 +337,7 @@ internal sealed partial class IslandWindow
             bitmap.Save(Path.Combine(directory, file));
         }
         _settingsSearch!.Text="番茄钟";await Task.Delay(30);
-        if (!_settingsNav["待办"].IsVisible || _settingsNav["外观"].IsVisible) throw new Exception("Settings search failed");
+        if (!_settingsNav["待办"].IsVisible || _settingsNav["主题与配色"].IsVisible) throw new Exception("Settings search failed");
         _settingsSearch.Text="";await Task.Delay(30);RenderSettings("待办");_settingsWindow!.UpdateLayout();
         var toggles=_settingsBody.GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
         if(toggles.Length!=3)throw new Exception("Todo switches are incomplete");

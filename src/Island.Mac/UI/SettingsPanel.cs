@@ -59,21 +59,8 @@ internal sealed partial class IslandWindow
                         ActionButton("关闭", () => { MacLoginItem.SetEnabled(false); loginStatus.Text = MacLoginItem.Status(); return Task.CompletedTask; })));
                 }
                 break;
-            case "外观":
-                SettingsSection("主题");
-                AddSettingsChoice("配色方案", new[]{"经典黑","奶油","浅色"}, _prefs.Light ? "浅色" : _prefs.Skin,
-                    value => { _prefs = _prefs with { Skin = value, Light = false }; SavePreferences(); });
-                AddSettingsChoice("背景材质", ["纯色", "磨砂", "透明"], _prefs.Material,
-                    value => { _prefs = _prefs with { Material = value }; SavePreferences(); });
-                AddSettingsSlider("不透明度（%）", 40, 100, _prefs.Transparency, value => { _prefs = _prefs with { Transparency = value }; SavePreferences(); });
-                var accent = new TextBox { Watermark = "跟随主题，例如 #54BDEB", Text = _prefs.Accent, Width = 210 };
-                AddSettingsRow("强调色", Row(accent, Button("应用", () =>
-                {
-                    string? code = accent.Text?.Trim();
-                    if (!string.IsNullOrEmpty(code) && !Color.TryParse(code, out _)) { SettingsFeedback("颜色格式不正确"); return; }
-                    _prefs = _prefs with { Accent = code };
-                    SavePreferences();
-                })));
+            case "主题与配色":
+                DesignSettings(true);
                 break;
             case "收起样式":
                 RenderCompactSettings();
@@ -104,7 +91,9 @@ internal sealed partial class IslandWindow
                 AddSettingsChoice("指定显示器", monitors, monitors.ElementAtOrDefault(_prefs.ScreenIndex + 1) ?? monitors[0],
                     value => { _prefs = _prefs with { ScreenIndex = Array.IndexOf(monitors, value) - 1 }; ClearWindowPlacement(); SavePreferences(); });
                 break;
-            case "窗口行为":
+            case "展开与贴边":
+                DesignSettings(false);
+                if (_actionSection!=3)break;
                 SettingsSection("窗口");
                 AddSettingsToggle("全屏应用覆盖时隐藏", _prefs.HideFullscreen, enabled => { _prefs = _prefs with { HideFullscreen = enabled }; SavePreferences(); });
                 AddSettingsToggle("最大化时收成指示条", _prefs.MinimizeMaximized, enabled => { _prefs = _prefs with { MinimizeMaximized = enabled }; SavePreferences(); });
@@ -112,16 +101,11 @@ internal sealed partial class IslandWindow
                 AddSettingsRow("自动避让应用", Row(avoid, Flat("保存", () => { _prefs = _prefs with { AvoidApps = avoid.Text ?? "" }; SavePreferences(); })));
                 AddSettingsToggle("展开时置顶", _prefs.ExpandedTopmost, enabled => { _prefs = _prefs with { ExpandedTopmost = enabled }; SavePreferences(); });
                 AddSettingsToggle("收起时置顶",_prefs.CompactTopmost,value=>{_prefs=_prefs with{CompactTopmost=value};SavePreferences();});
-                AddSettingsToggle("失去焦点时收起", _prefs.CollapseOnBlur, value => { _prefs = _prefs with { CollapseOnBlur = value }; SavePreferences(); });
-                AddSettingsSlider("悬停展开秒数（0 关闭）", 0, 10, _prefs.HoverSeconds, value => { _prefs = _prefs with { HoverSeconds = value }; SavePreferences(); });
                 break;
             case "数据源": RenderSourceSettings(); break;
             case "展开外观":
             {
-                AddSettingsChoice("每次打开时显示", ["上次页面", .. Modules.Select(item => item.Name)], _prefs.StartPage ?? "上次页面",
-                    value => { _prefs = _prefs with { StartPage = value == "上次页面" ? null : value }; SavePreferences(); });
                 AddSettingsToggle("右键点击空白处打开设置", _prefs.RightClickSettings, enabled => { _prefs = _prefs with { RightClickSettings = enabled }; SavePreferences(); });
-                AddSettingsToggle("滚轮切换页面", _prefs.WheelPages, enabled => { _prefs = _prefs with { WheelPages = enabled }; SavePreferences(); });
                 _settingsBody.Children.Add(Muted("勾选功能页，使用上下箭头调整图标导航顺序。"));
                 var selected=(_prefs.Pages ?? Modules.Where(module=>module.Name!="小红书").Select(module=>module.Name).ToArray()).ToList();
                 foreach(var module in Modules.OrderBy(module=>{int i=selected.IndexOf(module.Name);return i<0?999:i;}))

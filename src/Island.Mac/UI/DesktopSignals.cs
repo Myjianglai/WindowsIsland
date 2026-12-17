@@ -37,8 +37,8 @@ internal sealed partial class IslandWindow
                 CheckBattery(BatteryStatus.Parse(await MacServices.Run("/usr/bin/pmset", "-g", "batt")));
             }
             bool hide = false;
-            _maximizedStrip = false;
-            if (!_expanded && (_prefs.HideFullscreen || _prefs.MinimizeMaximized || _prefs.AvoidApps.Length > 0))
+            _maximizedStrip = false;_macGame=false;_macForce=false;
+            if (!_expanded && (Interaction.GameQuiet||Interaction.GameTuck||Interaction.BrowserTuck||Interaction.MaxTuck||_prefs.HideFullscreen || _prefs.MinimizeMaximized || _prefs.AvoidApps.Length > 0))
             {
                 var result = await MacServices.Run("/usr/bin/osascript", "-l", "JavaScript", "-e", """
                     const app = Application('System Events').applicationProcesses.whose({frontmost:true})()[0];
@@ -62,6 +62,11 @@ internal sealed partial class IslandWindow
                     bool covers = pos[0].GetDouble() <= area.X + 4 && pos[1].GetDouble() <= area.Y + 4 &&
                         pos[0].GetDouble() + size[0].GetDouble() >= area.Right - 4 && pos[1].GetDouble() + size[1].GetDouble() >= area.Bottom - 4;
                     hide |= covers && _prefs.HideFullscreen && info.TryGetProperty("full", out var full) && full.ValueKind == JsonValueKind.True;
+                    var process=info.GetProperty("name").GetString();
+                    _macGame=Interaction.Game(process)||info.TryGetProperty("full",out var gameFull)&&gameFull.ValueKind==JsonValueKind.True;
+                    _macForce=Interaction.GameTuck&&_macGame || Interaction.MaxTuck&&covers ||
+                        Interaction.BrowserTuck && Island.Core.IslandInteraction.Browser(process);
+                    if(_macForce)hide=false;
                     _maximizedStrip = covers && _prefs.MinimizeMaximized;
                 }
             }

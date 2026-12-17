@@ -13,6 +13,17 @@ internal sealed record MacWindowPlacement(int CenterX,int Top);
 
 internal sealed partial class IslandWindow
 {
+    [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
+    private static extern ulong CGEventSourceFlagsState(int sourceState);
+
+    private bool PreviewShortcutHeld()
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        ulong flags = CGEventSourceFlagsState(0);
+        return (flags & (1UL << 20)) == 0 && Interaction.PreviewKeyDown(
+            (flags & (1UL << 17)) != 0, (flags & (1UL << 18)) != 0, (flags & (1UL << 19)) != 0);
+    }
+
     private MacWindowPlacement? _placement=Load<MacWindowPlacement>("window-position.json");
     private readonly DispatcherTimer _focusCollapse=new(){Interval=TimeSpan.FromMilliseconds(100)};
     private readonly DispatcherTimer _hoverExpand=new(){Interval=TimeSpan.FromSeconds(2)};
@@ -38,28 +49,90 @@ internal sealed partial class IslandWindow
         };
         PointerWheelChanged += (_, e) =>
         {
-            if (!_prefs.WheelPages || _navButtons.Count == 0 || e.Delta.Y == 0 || _expanded && !_navigation.IsPointerOver) return;
+            var options=Interaction;
+            var modified=options.Modifier switch
+            {
+                "Ctrl"=>e.KeyModifiers==KeyModifiers.Control, "Alt"=>e.KeyModifiers==KeyModifiers.Alt,
+                "Shift"=>e.KeyModifiers==KeyModifiers.Shift, "直接滚动"=>true,_=>false
+            };
+            if(_navButtons.Count==0 || e.Delta.Y==0 || !(modified || options.Wheel && (!_expanded||_navigation.IsPointerOver)))return;
             Expand();
             var pages = _navButtons.Keys.ToList();
             SelectPage(pages[(pages.IndexOf(_page) + pages.Count - Math.Sign(e.Delta.Y)) % pages.Count]);
             e.Handled = true;
         };
-        PointerEntered+=(_,_)=>{if (!_expanded && _movePointer is null && _prefs.HoverSeconds > 0)
-        {
-            _hoverExpand.Interval = TimeSpan.FromSeconds(_prefs.HoverSeconds);
+        PointerEntered+=(_,_)=>{
+            _leaveTimer.Stop();
+            _lastInteraction=Environment.TickCount64;
+            if(_expanded || _movePointer!=null)return;
+            ApplyIslandPalette();
+            var options=Interaction;
+            if(!_macTucked && options.Trigger=="点击")return;
+            _hoverExpand.Interval=TimeSpan.FromMilliseconds(Math.Max(1,_macTucked?options.RevealDelay:options.HoverDelay));
             _hoverExpand.Start();
-        }};
-        PointerExited+=(_,_)=>_hoverExpand.Stop();
+        };
+        PointerExited+=(_,_)=>{
+            _hoverExpand.Stop();
+            _lastInteraction=Environment.TickCount64;
+            if(_peekCard){_peekCard=false;UpdateSummary();}
+            if(_expanded && (Interaction.CollapseFor(_page)=="鼠标离开" || _hoverOpened && Interaction.CollapseFor(_page)=="点击岛外"))
+            {
+                _leaveTimer.Interval=TimeSpan.FromMilliseconds(Math.Max(10,Interaction.LeaveDelay));
+                _leaveTimer.Start();
+            }
+        };
+        PointerPressed+=(_,_)=>_hoverOpened=false;
+        _leaveTimer.Tick+=(_,_)=>{
+            if(_root.IsPointerOver||!_expanded){_leaveTimer.Stop();return;}
+            if(_dialogOpen||_movePointer!=null||_todoEditing||HasOpenIslandPopup())return;
+            _leaveTimer.Stop();
+            ShowCompact();
+        };
         _hoverExpand.Tick+=(_,_)=>
         {
             _hoverExpand.Stop();
-            if(!_expanded&&_root.IsPointerOver&&_movePointer is null){Expand();Activate();}
+            if(_expanded||!_root.IsPointerOver||_movePointer!=null)return;
+            if(_macTucked)
+            {
+                _macTucked=false;_revealed=true;UpdateSummary();
+                if(!Interaction.ExpandOnReveal)return;
+            }
+            else if(Interaction.RequiresPreviewKey()&&!_peekCard)
+            {
+                if (!PreviewShortcutHeld())
+                {
+                    _hoverExpand.Interval=TimeSpan.FromMilliseconds(45);
+                    _hoverExpand.Start();
+                    return;
+                }
+                _peekCard=true;UpdateSummary();
+                if(Interaction.PreviewDelay>0 && _peekCard)
+                {
+                    _hoverExpand.Interval=TimeSpan.FromMilliseconds(Interaction.PreviewDelay);
+                    _hoverExpand.Start();
+                }
+                return;
+            }
+            Expand();_hoverOpened=true;Activate();
         };
+        KeyDown+=(_,e)=>{
+            if(!_expanded || _dialogOpen || _todoEditing || e.Source is TextBox)return;
+            if(e.Key==Key.Escape){MinimizeIsland();return;}
+            var modifier=Interaction.PageKeys switch {"Alt"=>KeyModifiers.Alt,"Ctrl"=>KeyModifiers.Control,"Shift"=>KeyModifiers.Shift,_=>KeyModifiers.None};
+            if(modifier==KeyModifiers.None || e.KeyModifiers!=modifier || _navButtons.Count==0)return;
+            var pages=_navButtons.Keys.ToList();
+            int index=e.Key switch {
+                Key.Left=>(pages.IndexOf(_page)+pages.Count-1)%pages.Count,
+                Key.Right=>(pages.IndexOf(_page)+1)%pages.Count,
+                >=Key.D1 and <=Key.D9=>e.Key-Key.D1,_=>-1};
+            if(index>=0 && index<pages.Count){SelectPage(pages[index]);e.Handled=true;}
+        };
+        Closed+=(_,_)=>_leaveTimer.Stop();
         AddHandler(PointerPressedEvent,OnIslandPointerPressed,RoutingStrategies.Bubble);
         AddHandler(PointerMovedEvent,OnIslandPointerMoved,RoutingStrategies.Bubble);
         AddHandler(PointerReleasedEvent,OnIslandPointerReleased,RoutingStrategies.Bubble);
         PointerCaptureLost+=(_,_)=>FinishWindowMove();
-        Deactivated+=(_,_)=>{if(_expanded && _prefs.CollapseOnBlur)_focusCollapse.Start();};
+        Deactivated+=(_,_)=>{if(_expanded && Interaction.CollapseFor(_page)=="点击岛外")_focusCollapse.Start();};
         Activated+=(_,_)=>_focusCollapse.Stop();
         _focusCollapse.Tick+=(_,_)=>
         {

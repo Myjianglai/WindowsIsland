@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Island.App.Persistence;
+using Island.App.Providers;
 
 namespace Island.Mac;
 
@@ -80,21 +81,10 @@ internal sealed partial class IslandWindow
         Add(1,1,new StackPanel{Spacing=9,Children={HomeHeading("thunderbolt","电池"),_homeBattery,_homeBatteryBar,_homeBatteryState}});
         _networkTrend=new Avalonia.Controls.Shapes.Polyline{Stroke=new SolidColorBrush(Color.Parse("#60DCC9")),StrokeThickness=2,Width=120,Height=30,Stretch=Stretch.Fill,HorizontalAlignment=HorizontalAlignment.Left};
         Add(1,2,new StackPanel{Spacing=5,Children={HomeHeading("wifi","网速"),_homeNetwork,_homeUp,_networkTrend}});
-        var checks=new UniformGrid{Columns=7,Rows=5,HorizontalAlignment=HorizontalAlignment.Left};
-        for(int index=34;index>=0;index--)
-        {
-            var day=DateTime.Today.AddDays(-index);bool marked=_habits.CheckIns.Contains(day);
-            var dot=new Border{Width=8,Height=8,CornerRadius=new CornerRadius(2),Margin=new Thickness(2),Background=new SolidColorBrush(Color.Parse(marked?"#54CF82":"#30333D"))};
-            if(index==0)
-            {
-                dot.BorderThickness=new Thickness(1);dot.BorderBrush=new SolidColorBrush(Color.Parse("#54CF82"));
-                var today=Flat("",()=>{var next=_habits.CheckIns.Contains(day)?_habits.CheckIns.Where(value=>value!=day).ToArray():_habits.CheckIns.Append(day).ToArray();SaveHabits(_habits with{CheckIns=next});SelectPage("首页");});
-                today.MinHeight=0;today.Padding=new Thickness(0);today.Margin=new Thickness(0);today.Content=dot;ToolTip.SetTip(today,"今日打卡");checks.Children.Add(today);
-            }else checks.Children.Add(dot);
-        }
-        var checkLabel=Text($"{_habits.CheckIns.Count(day=>day>=DateTime.Today.AddDays(-34))} 天",14);
-        checkLabel.Foreground=new SolidColorBrush(Color.Parse("#64DCA2"));
-        Add(1,3,new StackPanel{Spacing=9,Children={Row(HomeHeading("check","打卡"),checkLabel),checks}});
+        _homeJira = new StackPanel { Spacing = 7 };
+        Add(1,3,_homeJira);
+        _lastHomeHours = null;
+        UpdateHomeHours();
         _waterFill=new Border{Width=25,Height=0,VerticalAlignment=VerticalAlignment.Bottom,Background=new SolidColorBrush(Color.Parse("#408BA8")),CornerRadius=new CornerRadius(4)};
         var glass=new Border{Width=31,Height=51,CornerRadius=new CornerRadius(6),BorderThickness=new Thickness(1.5),BorderBrush=new SolidColorBrush(Color.Parse("#48A3C3")),Child=new Grid{Children={_waterFill}}};
         var plus=Flat("+",()=>ChangeWater(1));var minus=Flat("−",()=>ChangeWater(-1));
@@ -104,6 +94,38 @@ internal sealed partial class IslandWindow
         _body.Children.Add(board);UpdateLivePages(DateTimeOffset.Now);UpdateDashboardVisuals();
         if(!_previewMode){RefreshMemory();_=RefreshSystem();}
     }
+    private StackPanel? _homeJira;
+    private JiraHomeHours? _lastHomeHours;
+    private bool _homeHoursFailed;
+
+    private void UpdateHomeHours()
+    {
+        if (_homeJira is null || _page != "首页") return;
+        var period = JiraSettlementPeriod.At(DateTime.Now);
+        ReadSettlementRest(period);
+        var hours = JiraHomeHours.Create(_jiraCredentials?.Username, _settlement, period,
+            _settlementRest, _settlementSnapshot, _homeHoursFailed);
+        if (hours == _lastHomeHours) return;
+        _lastHomeHours = hours;
+        _homeJira.Children.Clear();
+        ToolTip.SetTip(_homeJira, hours.Hint);
+        void Line(string title, string value, string? color = null)
+        {
+            var number = Text(value, title == "Jira 工时" ? 11 : 15);
+            number.FontWeight = FontWeight.SemiBold;
+            if (color != null) number.Foreground = new SolidColorBrush(Color.Parse(color));
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            row.Children.Add(Muted(title, 12));
+            Grid.SetColumn(number, 1);
+            row.Children.Add(number);
+            _homeJira.Children.Add(row);
+        }
+        Line("Jira 工时", hours.Status);
+        Line("已完成", hours.Completed, "#64DCA2");
+        Line("已分配", hours.Planned, "#63CBEE");
+        Line("应结算", hours.Due);
+    }
+
     private void SaveHabits(HomeHabits state)
     {
         LocalDataStore.WriteProtected("home-habits.bin",state);_habits=state;
@@ -114,6 +136,7 @@ internal sealed partial class IslandWindow
     }
     private void UpdateHomeHabits(DateTimeOffset now)
     {
+        UpdateHomeHours();
         if(_focusEnd is{}end)
         {
             _focusLeft=end-now;

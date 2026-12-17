@@ -79,12 +79,24 @@ internal sealed partial class IslandWindow
         _jiraCompactBusy=true;_nextJiraRefresh=DateTimeOffset.UtcNow.AddMinutes(1);
         try
         {
-            if(showSettlement)
+            if(options.Role != null)
             {
-                var settlement=await new JiraClient(credentials).SettlementHours(credentials.Username,options,period,_lifetime.Token);
-                if(generation!=_jiraLoginGeneration||!ShowJiraSettlement||options.Key(period)!=_settlement.Key(period))return;
-                _settlementSnapshot=settlement;_jiraSyncError=null;
-                LocalDataStore.WriteProtected("jira-settlement-cache.json",settlement);return;
+                try
+                {
+                    var settlement = await new JiraClient(credentials).SettlementHours(credentials.Username,options,period,_lifetime.Token);
+                    if(generation!=_jiraLoginGeneration || options.Key(period)!=_settlement.Key(period)) return;
+                    _settlementSnapshot = settlement;
+                    _homeHoursFailed = false;
+                    if (showSettlement) _jiraSyncError = null;
+                    LocalDataStore.WriteProtected("jira-settlement-cache.json",settlement);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    if (generation != _jiraLoginGeneration) return;
+                    _homeHoursFailed = true;
+                    if (showSettlement || error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }) throw;
+                }
+                if (showSettlement) return;
             }
             var result=await new JiraClient(credentials).CompactQueryHours(credentials.Username,DateTime.Now,query,_lifetime.Token);
             if(ShowJiraSettlement)return;
@@ -106,6 +118,7 @@ internal sealed partial class IslandWindow
     {
         // Remove only this application's saved Jira login, keeping the unrelated tools' credentials intact.
         await Task.Run(JiraCredentialVault.Delete);
+        _jiraDraft = null; _jiraCreateWindow?.Close();
         _jiraLoginGeneration++;_pendingJiraRestore=null;_jiraCredentials=null;_jiraCompact=null;_jiraRememberedUsername=null;_jiraSyncError=null;
         LocalDataStore.WriteProtected<string?>("jira-remembered-user.json",null);
         LocalDataStore.WriteProtected<JiraCompactHours?>("jira-compact-hours.json",null);

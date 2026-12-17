@@ -31,7 +31,8 @@ internal sealed record MacPreferences(string Edge = "顶部", bool Light = false
     string[]? ChatAlerts = null, bool Logitech = false, bool HideFullscreen = false, bool MinimizeMaximized = false, string AvoidApps = "",
     bool Minimal = false, int CompactWidth = 0, int CompactHeight = 38, string Material = "纯色",
     bool ShowBluetooth = true, bool ShowControllers = true, bool RecordImages = true, bool SessionOnly = true,
-    string[]? CompactOrder = null, int EdgePosition = 50, int FixedWidth = 230);
+    string[]? CompactOrder = null, int EdgePosition = 50, int FixedWidth = 230,
+    Island.Core.IslandDesign? Design = null, Island.Core.IslandDesign[]? Presets = null, Island.Core.IslandInteraction? Interaction = null);
 
 internal sealed partial class IslandWindow : Window
 {
@@ -194,6 +195,8 @@ internal sealed partial class IslandWindow : Window
     {
         _hoverExpand.Stop();
         _expanded = false;
+        _hoverOpened=false;_peekCard=false;_lastInteraction=Environment.TickCount64;
+        if(_prefs.Design!=null)ApplyIslandPalette();
         Topmost = _prefs.CompactTopmost;
         _root.Padding = new Thickness(0);
         _root.CornerRadius = new CornerRadius(_prefs.Shape == "胶囊" ? 18 : 7);
@@ -203,6 +206,7 @@ internal sealed partial class IslandWindow : Window
 
     private void UpdateSummary()
     {
+        if(!_expanded && DesignCompact())return;
         var now = DateTime.Now;
         var state = CompactPresentation(now);
         var agentCaption=AgentCompactCaption();
@@ -212,7 +216,7 @@ internal sealed partial class IslandWindow : Window
         bool settlement = ShowJiraSettlement && state.Chips.Length > 0;
         string? context = settlement && !composed ? agentCaption ?? musicLyric ?? (_prefs.Clock ? CompactClock(now) : null) : null;
         if (!settlement && (agentCaption ?? musicLyric) is { } caption) state = (caption, [], false);
-        if (_compactAlert != null && _alertEnd > DateTimeOffset.Now)
+        if (_compactAlert != null && _alertEnd > DateTimeOffset.Now && !(_macGame&&Interaction.GameQuiet))
         {
             settlement = false;
             state = (_compactAlert, [], false);
@@ -239,7 +243,7 @@ internal sealed partial class IslandWindow : Window
             SetMetricChips(state.Chips, state.Stale, note, context);
             bool useIcons = state.Chips.Length > 0;
             Control content = useIcons ? _metricStrip : _summary;
-            _root.CornerRadius = new CornerRadius(_prefs.Shape == "胶囊" ? 100 : 7);
+            _root.CornerRadius = new CornerRadius(_prefs.Design?.CompactRadius??(_prefs.Shape == "胶囊" ? 100 : 7));
             var target = composed ? (Control)_widgets : content;
             if (_sideContent.Child != target || !SideDock) _sideContent.Child = null;
             if (!composed) _widgets.Children.Clear();
@@ -279,17 +283,25 @@ internal sealed partial class IslandWindow : Window
         _hoverExpand.Stop();
         if (_expanded) return;
         _expanded = true;
+        _peekCard=false;_macTucked=false;_revealed=false;
+        if(_prefs.Design!=null)ApplyIslandPalette();
         Opacity = 1;
         IsHitTestVisible = true;
         Topmost = _prefs.ExpandedTopmost;
         _root.Padding = new Thickness(14, 5, 14, 10);
-        _root.CornerRadius = new CornerRadius(23);
+        _root.CornerRadius = new CornerRadius(_prefs.Design?.Radius??23);
         _widgets.Children.Clear();
         _sideContent.Child = null;
         _root.Child = _panel;
         ResizeExpanded();
-        if (!_todoEditing && _prefs.StartPage is { } start && _navButtons.ContainsKey(start)) SelectPage(start);
+        string? start=Interaction.Start switch
+        {
+            "首页"=>"首页","指定页面"=>Interaction.Fixed,"当前活动"=>AgentCompactCaption()!=null?"AI 会话":
+                _track?.Playing==true?"音乐":UpcomingTitle()!=null?"日历":_messages.Length>0?"消息":"首页",_=>null
+        };
+        if (!_todoEditing && start!=null && _navButtons.ContainsKey(start)) SelectPage(start);
         else if (_body.Children.Count == 0) SelectPage(_page);
+        if(_prefs.Interaction!=null)AnimateMac(_root,Interaction.Animation);
     }
 
     public void Reveal(string? page = null)
@@ -343,6 +355,7 @@ internal sealed partial class IslandWindow : Window
 
     private void SelectPage(string page)
     {
+        if(_page!=page && _prefs.Interaction!=null)AnimateMac(_body,Interaction.PageEffect);
         _page = page;
         _status.Text = "";
         _todoEditing = false;

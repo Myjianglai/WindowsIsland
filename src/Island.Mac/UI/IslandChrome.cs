@@ -89,6 +89,20 @@ internal sealed partial class IslandWindow
             Children = { Text(title, 16), Muted(detail) } };
     }
 
+    private Button? _collapseButton;
+
+    private void UpdateCollapseButton()
+    {
+        if (_collapseButton?.Content is not Control icon) return;
+        var caption = Interaction.Minimize == "贴边隐藏" ? "贴边隐藏灵动岛" : "收起灵动岛";
+        ToolTip.SetTip(_collapseButton, caption);
+        Avalonia.Automation.AutomationProperties.SetName(_collapseButton, caption);
+        icon.RenderTransform = new RotateTransform(_prefs.Edge switch
+        {
+            "左侧" => -90, "右侧" => 90, "底部" => 180, _ => 0
+        });
+    }
+
     private void BuildChrome()
     {
         _body.Spacing = 4;
@@ -101,13 +115,26 @@ internal sealed partial class IslandWindow
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var jira = Flat("Jira 任务", () => SelectPage("Jira 任务"));
         Resource(jira, Avalonia.Controls.Button.ForegroundProperty, "IslandAccent");
-        var refresh = Flat("", () => SelectPage(_page));
+        var refresh = Flat("", () =>
+        {
+            _nextQuotaRead = DateTimeOffset.MinValue;
+            PollAgentQuota(DateTimeOffset.Now);
+            _ = RefreshJiraCompact(force: true);
+            SelectPage(_page);
+        });
         refresh.Content=LibraryIcon("sync");
-        ToolTip.SetTip(refresh, "刷新当前页面");
+        ToolTip.SetTip(refresh, "刷新当前页面、额度和 Jira 三段式工时");
         var settings = Flat("", OpenSettings);
         settings.Content=LibraryIcon("setting");
         ToolTip.SetTip(settings, "设置");
+        var create = Flat("Jira 建单", OpenJiraCreateWindow);
+        Resource(create, Avalonia.Controls.Button.ForegroundProperty, "IslandAccent");
+        commands.Children.Add(create);
         commands.Children.Add(jira); commands.Children.Add(refresh); commands.Children.Add(settings);
+        _collapseButton = Flat("", MinimizeIsland);
+        _collapseButton.Content = DrawIcon("M2,3 H16 M4,12 L9,7 L14,12 M9,7 V16");
+        UpdateCollapseButton();
+        commands.Children.Add(_collapseButton);
         DockPanel.SetDock(commands, Dock.Right); header.Children.Add(commands);
         var nav = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = _navigation,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
@@ -134,6 +161,11 @@ internal sealed partial class IslandWindow
             if(module.Name=="首页")button.Width=44;
             button.Content = module.Name=="首页"?(Control)Text("首页",11):LibraryIcon(ModuleIcon(module.Name)); ToolTip.SetTip(button, module.Name);
             Avalonia.Automation.AutomationProperties.SetName(button, module.Name);
+            button.PointerEntered+=async(_,_)=>{
+                if(!Interaction.HoverSwitch)return;
+                await Task.Delay(Interaction.SwitchDelay);
+                if(_expanded&&button.IsPointerOver&&!_todoEditing&&_page!=module.Name) SelectPage(module.Name);
+            };
             _navButtons[module.Name] = button; _navigation.Children.Add(button);
         }
         UpdateNavigation();
@@ -153,6 +185,7 @@ internal sealed partial class IslandWindow
 
     private void ApplyIslandPalette()
     {
+        UpdateCollapseButton();
         bool light = _prefs.Light || _prefs.Skin is "浅色" or "奶油";
         string[] colors = _prefs.Skin == "奶油" ? ["#30241B", "#68594C", "#FFFAEF", "#DED0BB", "#F3E9D7", "#825329", "#A33D32"]
             : light ? ["#192732", "#465966", "#F1F5FA", "#C5D3DF", "#DDE8F1", "#245B89", "#A33D32"]
@@ -162,11 +195,19 @@ internal sealed partial class IslandWindow
         if (_prefs.Material != "纯色") colors[2] = (_prefs.Material == "磨砂" ? "#CC" : "#88") + colors[2][1..];
         _root.Opacity = Math.Clamp(_prefs.Transparency, 40, 100) / 100d;
         if (_prefs.Accent is { } accent && Color.TryParse(accent, out _)) colors[5] = accent;
+        if (_prefs.Design is { } design)
+        {
+            light=design.IsLight(SystemLight,"window");
+            var p=design.Palette(light);
+            colors[0]=p.Ink;colors[2]=p.Background;
+            colors[5]=DesignAccent(p,light);
+        }
         string[] keys = ["IslandInk", "IslandMuted", "IslandSurface", "IslandEdge", "IslandTile", "IslandAccent", "IslandAlert"];
         for (int i = 0; i < keys.Length; i++) Application.Current!.Resources[keys[i]] = new SolidColorBrush(Color.Parse(colors[i]));
         Application.Current!.RequestedThemeVariant = light ? Avalonia.Styling.ThemeVariant.Light : Avalonia.Styling.ThemeVariant.Dark;
         Resource(_root, Border.BackgroundProperty, "IslandSurface");
         Resource(_root, Border.BorderBrushProperty, "IslandEdge"); _root.BorderThickness = new Thickness(1);
+        if(_prefs.Design is {} look)ApplyDesign(look);
     }
 
     private void ReportError(Exception error) { _status.Text = FriendlyError(error); SettingsFeedback(_status.Text); }

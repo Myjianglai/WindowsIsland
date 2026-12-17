@@ -226,6 +226,7 @@ internal sealed partial class IslandWindow
         }
         _body.Children.Add(Card(new StackPanel { Spacing = 10, Children = { Text("Codex", 17), codex, charts, ActionButton("刷新额度", async () =>
         {
+            _ = RefreshJiraCompact(force: true);
             codex.Text = "正在查询…";
             try
             {

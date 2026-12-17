@@ -99,7 +99,7 @@ internal sealed partial class IslandWindow
         {
             collect!();drafts.Add(new(Guid.NewGuid().ToString("N"),"新统计项",""));Render();importTarget.SelectedIndex=drafts.Count-1;
         }),Flat("填入默认查询",()=>{drafts=JiraHoursQuery.Default.Metrics(_completedBasis).ToList();Render();feedback.Text="已填入默认四项，请验证并保存后生效。";})));
-        AddSettingsNote("每项独立查询，可选计划开发工时、实际开发工时、计划设计工时、实际设计工时或任务数量。按列表顺序展示；选择轮换模式时每5秒切换两项，悬停可查看全部。查询会保留原日期、人员和状态条件。");
+        AddSettingsNote("每项独立查询，可选计划开发工时、实际开发工时、计划设计工时、实际设计工时、计划测试工时或任务数量。按列表顺序展示；选择轮换模式时每5秒切换两项，悬停可查看全部。查询会保留原日期、人员和状态条件。");
         _settingsBody.Children.Add(ActionButton("验证并保存查询",async()=>
         {
             var credentials=_jiraCredentials??throw new InvalidOperationException("请先登录 Jira，再验证并保存。");

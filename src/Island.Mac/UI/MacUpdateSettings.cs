@@ -1,3 +1,4 @@
+using Island.App.Persistence;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using static Island.Core.SettingsIconPaths;
@@ -8,24 +9,34 @@ internal sealed partial class IslandWindow
 {
     internal void OpenUpdateSettings() => OpenSettings("版本与更新");
 
-    internal async Task<bool> HasMacUpdate()
-    {
-        try
+    private readonly Island.Core.ReleaseReminder _updates = new(
+        LocalDataStore.ReadProtected<Island.Core.ReleaseReminderSettings>, LocalDataStore.WriteProtected);
+
+    internal Task WatchMacUpdates(Action<Version> markAvailable) =>
+        _updates.RunAsync(async cancellation =>
         {
             var token = MacReleaseUpdates.Credential.Read<string>();
-            return token is not null &&
-                await MacReleaseUpdates.Check(token, _lifetime.Token) is { } update &&
-                update.Version > MacReleaseUpdates.Current;
-        }
-        catch (Exception)
-        {
-            // Interactive checks provide details. A startup check must not disrupt the island.
-            return false;
-        }
-    }
+            var asset = await MacReleaseUpdates.Check(token, cancellation);
+            if (cancellation.IsCancellationRequested || !_updates.Enabled || asset is null ||
+                asset.Version <= MacReleaseUpdates.Current) return;
+            markAvailable(asset.Version);
+            _updates.Notify(MacReleaseUpdates.Current, asset.Version, version =>
+            {
+                _compactAlert = $"灵动岛 v{version} 可用 · 设置 → 版本与更新";
+                _alertEnd = DateTimeOffset.Now.AddSeconds(10);
+                if (_expanded) _status.Text = _compactAlert;
+                UpdateSummary();
+            });
+        }, _lifetime.Token);
 
     private void RenderMacUpdateSettings()
     {
+        AddSettingsToggle("自动检查并提醒新版本", _updates.Enabled, enabled =>
+        {
+            try { _updates.SetEnabled(enabled); }
+            catch (Exception ex) { SettingsFeedback(FriendlyError(ex)); }
+        });
+        AddSettingsNote("启动后和每 6 小时检查一次，同一版本仅提醒一次。更新需手动下载安装。");
         var tokenBox = new TextBox { PasswordChar = '●', MaxLength = 512 };
         var status = Muted("");
         var credentialStatus = Muted("");

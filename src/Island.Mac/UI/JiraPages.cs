@@ -23,7 +23,7 @@ internal sealed partial class IslandWindow
 
     private void ShowJiraTasks(Func<JiraClient>? importClientFactory)
     {
-        _body.Children.Clear();PageHeading("Jira 任务", "查询任务、加入待办，以及汇总开发 / 设计工时");
+        _body.Children.Clear();PageHeading("Jira 任务", "查询任务、加入待办，以及汇总开发 / 设计 / 测试工时");
         if(_jiraCredentials is null){_body.Children.Add(Empty("尚未连接 Jira","在设置中连接工作账号后即可查询。"));_body.Children.Add(Primary("配置 Jira",()=>OpenSettings("Jira")));return;}
         var account=_jiraCredentials.Username;
         var queryProfile=JiraQueryStore.List(account);
@@ -72,12 +72,45 @@ internal sealed partial class IslandWindow
         })));
 
         var result=new StackPanel{Spacing=4};var summary=Muted("");
+        var totalLines = new StackPanel { Spacing = 6 };
         string? appliedJql=null;
+        int appliedCount = 0;
+        string pageLabel = "";
+        int revision = 0;
+        summary.TextWrapping = TextWrapping.Wrap;
+        async Task RefreshTotals()
+        {
+            if (appliedJql is not { } query) return;
+            int request = ++revision;
+            summary.Text = pageLabel + "\n正在计算合计…";
+            try
+            {
+                var totals = await Jira().TaskTotals(query, JiraTotalGroup.Load(account), appliedCount == 0, _lifetime.Token);
+                if (request != revision || _jiraCredentials?.Username != account) return;
+                summary.Text = pageLabel;
+                totalLines.Children.Clear();
+                foreach (var line in totals)
+                {
+                    var row = Row(Text(line.Title, 13));
+                    if (line.Error != null) row.Children.Add(Muted(line.Error));
+                    foreach (var value in line.Values)
+                    {
+                        var number = Text($"{value.Number:0.##} {value.Unit}", 14);
+                        number.FontWeight = FontWeight.SemiBold;
+                        Resource(number, TextBlock.ForegroundProperty, "IslandAccent");
+                        row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+                            Margin = new Thickness(14,0,0,0), Children = { Muted(value.Label,12), number } });
+                    }
+                    totalLines.Children.Add(row);
+                }
+            }
+            catch (Exception ex) { if (request == revision) summary.Text = pageLabel + "\n" + FriendlyError(ex); }
+        }
         var previous=Flat("上一页",()=>{});var next=Flat("下一页",()=>{});
         async Task Search(int offset)
         {
             if(_jiraBusy)return;
-            _jiraBusy=true;summary.Text="正在查询…";previous.IsEnabled=next.IsEnabled=false;
+            ++revision;totalLines.Children.Clear();_jiraBusy=true;summary.Text="正在查询…";previous.IsEnabled=next.IsEnabled=false;
             try
             {
                 if(mode.SelectedIndex==0 && (from.SelectedDate>until.SelectedDate || designFrom.SelectedDate>designTo.SelectedDate))throw new ArgumentException("开始日期不能晚于结束日期。");
@@ -98,8 +131,9 @@ internal sealed partial class IslandWindow
                     var content=new StackPanel{Spacing=4,Children={Text($"{item.Key} · {item.Summary}",14),Muted($"{item.Status} · {item.Assignee} · {item.Type} · 开发 {item.ActualDevelopment} / 设计 {item.ActualDesign}")}};
                     dock.Children.Add(content);result.Children.Add(Card(dock,outline:true));
                 }
-                var totals=await client.TaskTotals(jql,_lifetime.Token);
-                summary.Text=$"共 {rows.Total} 项 · {offset+1}–{offset+rows.Tasks.Length} · 全部结果开发 {totals.Development:0.##} h / 设计 {totals.Design:0.##} h";
+                appliedCount = rows.Total;
+                pageLabel = $"共 {rows.Total} 项 · {(rows.Total==0?0:offset+1)}–{offset+rows.Tasks.Length}";
+                await RefreshTotals();
                 previous.IsEnabled=offset>0;next.IsEnabled=offset+rows.Tasks.Length<rows.Total;
                 if(rows.Tasks.Length==0)result.Children.Add(Empty("没有匹配任务","调整筛选条件后重新查询。"));
             }
@@ -113,8 +147,8 @@ internal sealed partial class IslandWindow
             JiraFieldPreferences.WriteFilter(account,_jiraFilter);
             JiraQueryStore.SaveList(account,queryProfile with{Advanced=false,Jql=""});
             ShowJiraTasks();
-        }),Flat("计算本月工时",ShowMonthlyHours),Flat("创建任务",()=>SelectPage("Jira")),Flat("配置",()=>OpenSettings("Jira"))));
-        _body.Children.Add(summary);_body.Children.Add(Row(previous,next));_body.Children.Add(result);
+        }),Flat("自定义合计",()=>EditTaskTotals(account, RefreshTotals)),Flat("计算本月工时",ShowMonthlyHours),Flat("创建任务",()=>SelectPage("Jira")),Flat("配置",()=>OpenSettings("Jira"))));
+        _body.Children.Add(summary);_body.Children.Add(totalLines);_body.Children.Add(Row(previous,next));_body.Children.Add(result);
         if(!_previewMode)_=Search(_jiraOffset);
     }
 
@@ -127,9 +161,90 @@ internal sealed partial class IslandWindow
         _status.Text=_todo.Save(_todo.Items.Append(row).ToArray())?$"已加入 {_date:MM-dd} 的待办":"无法保存待办";
     }
 
+    private void EditTaskTotals(string account, Func<Task> refresh)
+    {
+        var list = new StackPanel { Spacing = 12 };
+        var readers = new List<Func<JiraTotalGroup>>();
+        var error = Muted("");
+        void AddGroup(JiraTotalGroup group)
+        {
+            var name = new TextBox { Watermark = "分组名称（可选）", Text = group.Name, MaxLength = 30 };
+            var condition = new TextBox { Watermark = "附加 JQL，例如 status = Closed", Text = group.Condition,
+                TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 56, MaxHeight = 120 };
+            var selected = group.Fields.ToHashSet();
+            var fields = new Avalonia.Controls.Primitives.UniformGrid { Columns = 4 };
+            var counter = Muted("");
+            void DrawFields()
+            {
+                counter.Text = $"展示字段     已选 {selected.Count} / {JiraTotalGroup.Keys.Length}";
+                fields.Children.Clear();
+                foreach (var i in new[] { 0, 1, 2, 6, 3, 4, 5 })
+                {
+                    var key = JiraTotalGroup.Keys[i];
+                    var label = JiraTotalGroup.Labels[i];
+                    void Toggle() { if (!selected.Add(key)) selected.Remove(key); DrawFields(); }
+                    var chip = selected.Contains(key) ? Primary("✓  " + label, Toggle) : Flat("＋  " + label, Toggle);
+                    chip.Margin = new Thickness(3);
+                    chip.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    chip.HorizontalContentAlignment = HorizontalAlignment.Center;
+                    chip.MinHeight = 36;
+                    fields.Children.Add(chip);
+                }
+            }
+            DrawFields();
+            JiraTotalGroup Read() => new(name.Text?.Trim() ?? "", condition.Text?.Trim() ?? "",
+                JiraTotalGroup.Keys.Where(selected.Contains).ToArray());
+            readers.Add(Read);
+            var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            top.Children.Add(name);
+            var panel = new StackPanel { Spacing = 10, Children = { top, Muted("附加条件 · JQL"), condition, counter, fields } };
+            var card = Card(panel, outline:true);
+            var remove = Flat("删除", () => { list.Children.Remove(card); readers.Remove(Read); if (readers.Count == 0) AddGroup(new("", "", [])); });
+            Grid.SetColumn(remove,1);
+            top.Children.Add(remove);
+            list.Children.Add(card);
+        }
+        void Populate(JiraTotalGroup[] groups)
+        {
+            readers.Clear();
+            list.Children.Clear();
+            foreach (var group in groups) AddGroup(group);
+        }
+        var dialog = new Window { Title = "自定义合计", Width = 620, Height = 540, MinHeight = 350, MinWidth = 430,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        try { Populate(JiraTotalGroup.Load(account)); }
+        catch { Populate(JiraTotalGroup.Defaults); error.Text = "读取配置失败，已载入默认值。"; }
+        var layout = new Grid { Margin = new Thickness(18), RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        layout.Children.Add(new StackPanel { Spacing = 5, Children = { Text("合计规则",20), Muted("统计当前筛选的全部页。附加 JQL 留空即统计全部。") } });
+        var scroll = new ScrollViewer { Content = list, Margin = new Thickness(0,12) };
+        Grid.SetRow(scroll,1);
+        layout.Children.Add(scroll);
+        var footer = new StackPanel { Children = { error, Row(
+            Flat("＋ 添加分组", () => { AddGroup(new("", "", ["count"])); scroll.ScrollToEnd(); }),
+            Flat("恢复默认", () => Populate(JiraTotalGroup.Defaults)),
+            Flat("取消", dialog.Close), Primary("保存并计算", () =>
+            {
+                try
+                {
+                    JiraTotalGroup.Save(account, readers.Select(read => read()).ToArray());
+                    dialog.Close(true);
+                }
+                catch (Exception ex) { error.Text = ex.Message; }
+            })) } };
+        Grid.SetRow(footer,2);
+        layout.Children.Add(footer);
+        dialog.Content = layout;
+        _ = ShowEditor();
+        async Task ShowEditor()
+        {
+            if (await dialog.ShowDialog<bool>(this) && _jiraCredentials?.Username == account && _page == "Jira 任务")
+                await refresh();
+        }
+    }
+
     private void ShowMonthlyHours()
     {
-        _body.Children.Clear();PageHeading("计算本月工时","按 Jira 开发与设计字段统计，与本地实际计时分别计算。");
+        _body.Children.Clear();PageHeading("计算本月工时","按 Jira 计划开发、设计与测试工时统计，与本地实际计时分别计算。");
         var user=new TextBox{Watermark="Jira 用户名",Text=_jiraCredentials?.Username,Width=180};
         var from=new CalendarDatePicker{SelectedDate=new DateTime(DateTime.Today.Year,DateTime.Today.Month,1),Width=160};
         var until=new CalendarDatePicker{SelectedDate=DateTime.Today,Width=160};
@@ -143,18 +258,66 @@ internal sealed partial class IslandWindow
             try
             {
                 var rows=await Jira().MonthlyTaskHours(user.Text.Trim(),start,end,Values(project),Values(types),Values(statuses),_lifetime.Token);
-                total.Text=$"开发 {rows.Sum(row=>row.Development??0):0.##} h   设计 {rows.Sum(row=>row.Design??0):0.##} h   合计 {rows.Sum(row=>row.Total):0.##} h";
-                foreach(var row in rows)result.Children.Add(Card(new StackPanel{Spacing=4,Children={Text($"{row.Key} · {row.Summary}"),Muted($"{row.Status} · 开发 {row.Development??0:0.##} h / 设计 {row.Design??0:0.##} h · 合计 {row.Total:0.##} h")}},outline:true));
+                total.Text=$"开发 {rows.Sum(row=>row.Development??0):0.##} h   设计 {rows.Sum(row=>row.Design??0):0.##} h   计划测试 {rows.Sum(row=>row.Test??0):0.##} h   合计 {rows.Sum(row=>row.Total):0.##} h";
+                foreach(var row in rows)result.Children.Add(Card(new StackPanel{Spacing=4,Children={Text($"{row.Key} · {row.Summary}"),Muted($"{row.Status} · 开发 {row.Development??0:0.##} h / 设计 {row.Design??0:0.##} h / 计划测试 {row.Test??0:0.##} h · 合计 {row.Total:0.##} h")}},outline:true));
             }
             catch{total.Text="计算失败，请检查账号或筛选条件。";throw;}
         }),Flat("返回任务列表",ShowJiraTasks)));
         _body.Children.Add(total);_body.Children.Add(result);
     }
 
+    private Window? _jiraCreateWindow;
+    private StackPanel? _jiraDraft;
+    private string? _draftAccount;
+
+    private void OpenJiraCreateWindow()
+    {
+        if (_jiraCredentials is null) { OpenSettings("Jira"); return; }
+        if (_jiraCreateWindow is { } current)
+        {
+            if (current.WindowState == WindowState.Minimized) current.WindowState = WindowState.Normal;
+            current.Activate();
+            return;
+        }
+        var draft = JiraDraft(_jiraCredentials.Username);
+        _body.Children.Remove(draft);
+        var scroll = new ScrollViewer { Content = draft, Margin = new Thickness(20) };
+        var window = new Window { Title = "Jira 建单", Width = 840, Height = 690, MinWidth = 540, MinHeight = 380,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = scroll };
+        _jiraCreateWindow = window;
+        window.Closed += (_, _) =>
+        {
+            scroll.Content = null;
+            _jiraCreateWindow = null;
+            if (_page == "Jira" && _jiraDraft != null) ShowJiraCreate();
+        };
+        if (_page == "Jira") ShowJiraCreate();
+        window.Show();
+        window.Activate();
+    }
+
     private void ShowJiraCreate()
     {
-        _body.Children.Clear();PageHeading("创建 Jira 任务","从服务端读取可创建字段，提交前检查必填项。");
+        _body.Children.Clear();
+        PageHeading("创建 Jira 任务","从服务端读取可创建字段，提交前检查必填项。");
         if(_jiraCredentials is null){_body.Children.Add(Primary("连接 Jira",()=>OpenSettings("Jira")));return;}
+        _body.Children.Add(Flat(_jiraCreateWindow == null ? "独立窗口 ↗" : "查看建单窗口 ↗", OpenJiraCreateWindow));
+        if (_jiraCreateWindow == null) _body.Children.Add(JiraDraft(_jiraCredentials.Username));
+    }
+
+    private StackPanel JiraDraft(string accountName)
+    {
+        if (_jiraDraft != null && _draftAccount == accountName) return _jiraDraft;
+        _draftAccount = accountName;
+        var draft = new StackPanel { Spacing = 8 };
+        var feedback = Muted("");
+        feedback.TextWrapping = TextWrapping.Wrap;
+        Button DraftAction(string title, Func<Task> action) => ActionButton(title, async () =>
+        {
+            feedback.Text = "";
+            try { await action(); }
+            catch (Exception error) { feedback.Text = FriendlyError(error); }
+        });
         var project = new TextBox { Watermark = "项目代号，如 HB" };
         var type = new TextBox { Watermark = "任务类型", Text = "开发" };
         var parent = new TextBox { Watermark = "父任务单号（仅子任务）" };
@@ -176,7 +339,7 @@ internal sealed partial class IslandWindow
             return grid;
         }
 
-        _body.Children.Add(Card(new StackPanel
+        draft.Children.Add(Card(new StackPanel
         {
             Spacing = 8,
             Children = { Pair(Field("任务类型", type), Field("目标项目", project)),
@@ -186,9 +349,9 @@ internal sealed partial class IslandWindow
             Text("任务信息", 16), Field("主题", subject),
             Muted("填写目标项目和任务类型后，读取 Jira 字段以加载当前项目支持的选项。")
         } };
-        _body.Children.Add(Card(taskInfo, outline: true));
-        _body.Children.Add(Flat("字段设置", () => OpenSettings("建单")));
-        _body.Children.Add(ActionButton("读取创建字段",async()=>
+        draft.Children.Add(Card(taskInfo, outline: true));
+        draft.Children.Add(Flat("字段设置", () => OpenSettings("建单")));
+        draft.Children.Add(DraftAction("读取创建字段",async()=>
         {
             string creationProject = project.Text?.Trim() ?? "";
             string creationType = type.Text?.Trim() ?? "";
@@ -282,7 +445,7 @@ internal sealed partial class IslandWindow
             }
             string? createdKey = null;
             Button? submit = null;
-            submit = ActionButton("确认创建任务", async () =>
+            submit = DraftAction("确认创建任务", async () =>
             {
                 if (_jiraCredentials != account) throw new InvalidOperationException("Jira 账号已变化，请重新读取创建字段。");
                 if (!string.Equals(project.Text?.Trim(), creationProject, StringComparison.OrdinalIgnoreCase) ||
@@ -316,10 +479,14 @@ internal sealed partial class IslandWindow
                         throw new IOException($"已创建 {createdKey}，需求关联未确认，可在当前表单重试。{FriendlyError(error)}");
                     }
                 }
+                if (_jiraDraft == draft) _jiraDraft = null;
+                _jiraCreateWindow?.Close();
                 SelectPage("Jira 任务");
                 _status.Text = $"已创建 {createdKey}";
             });form.Children.Add(submit);
         }));
         taskInfo.Children.Add(form);
+        draft.Children.Add(feedback);
+        return _jiraDraft = draft;
     }
 }
