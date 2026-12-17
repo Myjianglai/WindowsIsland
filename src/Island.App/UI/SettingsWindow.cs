@@ -47,15 +47,16 @@ internal sealed class SettingsWindow : Window
     private readonly TextBlock _saveError = new() { Foreground = SettingsRows.Brush("#FF8890"),
         TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
 
-    private static FrameworkElement BuildFeedbackPage()
+    private static FrameworkElement BuildFeedbackPage(bool showGitHub)
     {
         var status = SettingsCards.Note("在浏览器登录对应平台后，可以报告问题或提交功能建议。");
         System.Windows.Automation.AutomationProperties.SetLiveSetting(status, System.Windows.Automation.AutomationLiveSetting.Polite);
-        var github = IssueCard("GitHub", "公开仓库 · Myjianglai/WindowsIsland", Island.Core.SettingsIconPaths.DiscussionIcon,
-            "https://github.com/Myjianglai/WindowsIsland/issues/new");
         var gitlab = IssueCard("GitLab", "公司仓库 · 需有项目访问权限", Island.Core.SettingsIconPaths.WorkbenchIcon,
             "https://gitlab.hd123.com/jianglai/island/-/issues/new");
-        return SettingsCards.Page(SettingsCards.CardPair(github, gitlab, 580), status);
+        if (!showGitHub) return SettingsCards.Page(gitlab, status);
+        var github = IssueCard("GitHub", "公开仓库 · 请勿提交内部信息或敏感数据", Island.Core.SettingsIconPaths.DiscussionIcon,
+            "https://github.com/Myjianglai/WindowsIsland/issues/new");
+        return SettingsCards.Page(SettingsCards.CardPair(gitlab, github, 580), status);
 
         Border IssueCard(string platform, string detail, string icon, string url)
         {
@@ -135,6 +136,38 @@ internal sealed class SettingsWindow : Window
             startupStatus.Text = "无法读取当前用户的启动项。";
         }
         var startupPage = new StackPanel { Children = { SettingsRows.Row("开机自动启动", startup), startupStatus } };
+        const string feedbackFile = "show-github-feedback.bin";
+        var publicFeedback = new CheckBox();
+        var feedbackStatus = SettingsCards.Note("");
+        feedbackStatus.Visibility = Visibility.Collapsed;
+        try { publicFeedback.IsChecked = LocalDataStore.ReadProtected<bool>(feedbackFile); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+        {
+            feedbackStatus.Text = "无法读取反馈设置，已仅显示 GitLab。";
+            feedbackStatus.Visibility = Visibility.Visible;
+        }
+        var feedback = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Content = BuildFeedbackPage(publicFeedback.IsChecked == true)
+        };
+        publicFeedback.Click += (_, _) =>
+        {
+            bool enabled = publicFeedback.IsChecked == true;
+            try { LocalDataStore.WriteProtected(feedbackFile, enabled); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                publicFeedback.IsChecked = !enabled;
+                feedbackStatus.Text = "无法保存反馈设置，请重试。";
+                feedbackStatus.Visibility = Visibility.Visible;
+                return;
+            }
+            feedbackStatus.Visibility = Visibility.Collapsed;
+            feedback.Content = BuildFeedbackPage(enabled);
+        };
+        startupPage.Children.Add(SettingsRows.Row("显示 GitHub 公开反馈入口", publicFeedback));
+        startupPage.Children.Add(feedbackStatus);
         var exit = new Button { Content = "退出灵动岛" };
         exit.Click += (_, _) => ExitRequested?.Invoke();
         startupPage.Children.Add(SettingsRows.Row("关闭程序", exit));
@@ -254,7 +287,7 @@ internal sealed class SettingsWindow : Window
         var home = AddPage("概览", "compass", new ScrollViewer { Content = overview, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             keywords: "首页");
         Category("基础", "settings-2");
-        var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出");
+        var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出 GitHub 公开反馈入口");
         var appearance = AddPage("主题与配色", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角 材质 玻璃 闲置 预设");
         AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置 Jira 工时 三段式");
         AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
@@ -299,7 +332,7 @@ internal sealed class SettingsWindow : Window
         var updates = AddPage("版本与更新", "refresh-cw", SettingsCards.Page(new ReleaseSettings(() => ExitRequested?.Invoke())),
             keywords: "下载 检查更新 安装 自动提醒");
         ShowUpdateSettings = () => updates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        AddPage("问题反馈", "message-circle", BuildFeedbackPage(), keywords: "建议 Bug Issue GitHub GitLab");
+        AddPage("问题反馈", "message-circle", feedback, keywords: "建议 Bug Issue GitLab");
         SettingsOverview.Build(overview,
             [
                 ("岛体外观", "切换主题，调整颜色、透明度和圆角。", "palette", appearance),

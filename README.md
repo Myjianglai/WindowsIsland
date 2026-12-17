@@ -10,7 +10,7 @@
 
 | 平台 | 安装与启动 | 常用入口 |
 | --- | --- | --- |
-| Windows | 打开 [Windows 发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.5.9)，在 Assets 中下载 [Island.exe（x64）](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.5.9/Island.exe)，双击启动。 | 悬停展开，右键托盘图标打开设置。 |
+| Windows | 打开 [Windows 发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.5.10)，在 Assets 中下载 [Island.exe（x64）](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.5.10/Island.exe)，双击启动。 | 悬停展开，右键托盘图标打开设置。 |
 | macOS | 从 [macOS 预览发布页](https://github.com/Myjianglai/WindowsIsland/releases/tag/v0.3.5-macos-preview.1) 下载 [Apple 芯片 ZIP](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.3.5-macos-preview.1/Island-Mac-0.3.5-osx-arm64.zip) 或 [Intel 芯片 ZIP](https://github.com/Myjianglai/WindowsIsland/releases/download/v0.3.5-macos-preview.1/Island-Mac-0.3.5-osx-x64.zip)，解压后将 `Island.app` 移到「应用程序」。 | 双击或悬停两秒展开，菜单栏可打开设置。 |
 
 - macOS 预览包要求 macOS 14 或更新版本。
@@ -340,7 +340,7 @@ Jira 的「计算本月工时」汇总系统内的开发/设计字段；这里�
 - 收起态的消息预览保留约 5 秒。
 
 - 在「设置 → 版本与更新」中检查最新版。
-- Windows 优先检查公司 GitLab 的 Windows 发布。可在「版本与更新」中保存具备项目读取权限的 GitLab 令牌（`read_api`），用于检查和下载。GitLab 没有更新或无法访问时，应用会检查 GitHub 兼容源。也可登录浏览器后从 GitLab 发布页手动下载。
+- Windows 优先检查公司 GitLab 的 Windows 发布。可在「版本与更新」中保存具备项目读取权限的 GitLab 令牌（`read_api`），用于检查和下载。仅在无法获取有效的 GitLab 版本清单时，应用会检查 GitHub 兼容源。也可登录浏览器后从 GitLab 发布页手动下载。
 - 已发布的旧客户端仍从 GitHub 检查更新。
 - 点击「下载更新」可查看进度。
 - 小岛校验 SHA-256 后会询问是否安装并重启。

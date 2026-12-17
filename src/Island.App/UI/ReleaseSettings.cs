@@ -28,7 +28,7 @@ internal sealed class ReleaseSettings : StackPanel
     private static readonly Version Current = new(typeof(ReleaseSettings).Assembly.GetName().Version!.ToString(3));
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
-    private sealed record ReleaseAsset(Version Version, long Size, string Sha256, bool FromGitLab);
+    private sealed record ReleaseAsset(Version Version, long Size, string Sha256, bool FromGitLab, string? PackageUrl = null);
     private sealed record PreparedUpdate(ReleaseAsset Asset, string Path);
     private static PreparedUpdate? _prepared;
     private static ReleaseAsset? _latest;
@@ -38,7 +38,12 @@ internal sealed class ReleaseSettings : StackPanel
     internal static Task WatchAsync(Action<Version> show, CancellationToken cancellation) =>
         Reminder.RunAsync(async token =>
         {
-            var credential = LocalDataStore.ReadProtected<string>(GitLabTokenFile);
+            string? credential;
+            try { credential = LocalDataStore.ReadProtected<string>(GitLabTokenFile); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+            {
+                credential = null;
+            }
             var result = await CheckAsync(credential, token);
             if (token.IsCancellationRequested || !Reminder.Enabled || result.Asset is not { } asset) return;
             _latest = asset;
@@ -94,7 +99,7 @@ internal sealed class ReleaseSettings : StackPanel
             return panel;
         }
 
-        var version = SectionHeader($"当前版本 v{Current}", "优先检查 GitLab，无更新或无法访问时检查 GitHub。", RefreshIcon);
+        var version = SectionHeader($"当前版本 v{Current}", "优先使用 GitLab，仅在无法获取版本信息时检查 GitHub。", RefreshIcon);
         version.Margin = new Thickness(0);
         var versionRow = WithActions(version, Actions(check, install, open), 665);
         var statusStyle = new Style(typeof(TextBlock));
@@ -224,9 +229,9 @@ internal sealed class ReleaseSettings : StackPanel
                 status.Text = result.Message;
             }
             catch (OperationCanceledException) { status.Text = "检查超时。可重试或打开发布页。"; }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or InvalidDataException)
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or InvalidDataException or FormatException)
             {
-                status.Text = "暂时无法完成更新检查，可重试或打开 GitLab 发布页。";
+                status.Text = "GitLab 和 GitHub 均无法获取版本信息，请稍后重试。";
             }
             finally
             {
@@ -245,7 +250,7 @@ internal sealed class ReleaseSettings : StackPanel
             {
                 if (_prepared is null)
                 {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(16));
                     path = ReleaseInstaller.PrepareDownload();
                     downloadBar.Value = 0;
                     downloadBar.Visibility = Visibility.Visible;
@@ -292,7 +297,7 @@ internal sealed class ReleaseSettings : StackPanel
             {
                 status.Text = "下载超时，可以重试。";
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or Win32Exception or CryptographicException)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or Win32Exception or CryptographicException or FormatException)
             {
                 status.Text = _prepared is null ? "下载或校验失败，当前版本仍可使用。" : "无法启动安装，可以重试。";
             }
@@ -317,29 +322,29 @@ internal sealed class ReleaseSettings : StackPanel
 
     private static async Task<(string Message, ReleaseAsset? Asset)> CheckAsync(string? token, CancellationToken cancellation = default)
     {
-        ReleaseAsset? gitLab = null;
+        cancellation.ThrowIfCancellationRequested();
+        ReleaseAsset? asset = null;
         try
         {
-            gitLab = await ReadGitLabReleaseAsync(token, cancellation);
+            asset = await ReadGitLabReleaseAsync(token, cancellation);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or JsonException
+            or OperationCanceledException or FormatException)
         {
-            // The public GitHub source is also available to users without a GitLab token.
+            cancellation.ThrowIfCancellationRequested();
         }
 
-        if (gitLab is not null && gitLab.Version > Current)
-            return ($"发现新版本 {gitLab.Version}（GitLab）。", gitLab);
-
-        cancellation.ThrowIfCancellationRequested();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        var gitHub = await ReadReleaseAsync($"{LegacyReleasesPage}/latest/download/update.json", false, null, timeout.Token);
-        if (gitHub is not null && gitHub.Version > Current)
-            return ($"发现新版本 {gitHub.Version}（GitHub）。", gitHub);
-        if (gitHub is null) return ("无法读取 GitHub 更新清单，可打开 GitLab 发布页查看。", null);
-        return gitLab is null
-            ? ($"GitHub 暂无高于 {Current} 的版本。GitLab 更新不可用，请检查读取令牌或打开发布页。", null)
-            : ($"GitLab 与 GitHub 均无高于 {Current} 的版本。", null);
+        if (asset is null)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            asset = await ReadReleaseAsync($"{LegacyReleasesPage}/latest/download/update.json", false, null, timeout.Token);
+        }
+        if (asset is null) return ("GitLab 和 GitHub 均无法获取版本信息，请稍后重试。", null);
+        var source = asset.FromGitLab ? "GitLab" : "GitHub";
+        if (asset.Version > Current) return ($"发现新版本 v{asset.Version}（{source}）。", asset);
+        return ($"当前已是最新版本（{source}）。", null);
     }
 
     private static async Task<ReleaseAsset?> ReadGitLabReleaseAsync(string? token, CancellationToken cancellation)
@@ -347,7 +352,8 @@ internal sealed class ReleaseSettings : StackPanel
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
         var cancellationToken = timeout.Token;
-        var versions = new HashSet<Version>();
+        Version? latest = null;
+        string? manifest = null, package = null;
         for (int page = 1; ; page++)
         {
             using var response = await OpenDownloadAsync($"{GitLabApi}/releases?per_page=50&page={page}", token, cancellationToken);
@@ -361,17 +367,39 @@ internal sealed class ReleaseSettings : StackPanel
                     tag.ValueKind == JsonValueKind.String && tag.GetString() is { Length: > 1 } name && name[0] == 'v' &&
                     Version.TryParse(name.AsSpan(1), out var version) && version.Build >= 0 && version.Revision < 0 &&
                     name == $"v{version}")
-                    versions.Add(version);
+                {
+                    if (latest is not null && latest >= version) continue;
+                    latest = version;
+                    manifest = UploadUrl(release, "update.json");
+                    package = UploadUrl(release, "Island.exe");
+                }
             }
             if (!response.Headers.TryGetValues("X-Next-Page", out var next) || string.IsNullOrWhiteSpace(next.FirstOrDefault()))
                 break;
             if (page == 20) throw new IOException("Too many GitLab releases to determine the latest Windows version.");
         }
 
-        foreach (var version in versions.OrderByDescending(version => version))
+        if (latest is null) return null;
+        // Web-created releases may only have project uploads, without direct asset paths.
+        var asset = await ReadReleaseAsync($"{GitLabApi}/releases/v{latest}/downloads/update.json", true, token, cancellationToken);
+        if (asset is null && manifest is not null)
+            asset = await ReadReleaseAsync(manifest, true, token, cancellationToken);
+        return asset?.Version == latest ? asset with { PackageUrl = package } : null;
+    }
+
+    private static string? UploadUrl(JsonElement release, string file)
+    {
+        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Object ||
+            !assets.TryGetProperty("links", out var links) || links.ValueKind != JsonValueKind.Array) return null;
+        foreach (var link in links.EnumerateArray())
         {
-            var asset = await ReadReleaseAsync($"{GitLabApi}/releases/v{version}/downloads/update.json", true, token, cancellationToken);
-            if (asset?.Version == version) return asset;
+            if (link.ValueKind != JsonValueKind.Object || !link.TryGetProperty("url", out var url) ||
+                url.ValueKind != JsonValueKind.String || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var uri) ||
+                uri.GetLeftPart(UriPartial.Authority) != "https://gitlab.hd123.com") continue;
+            var parts = uri.AbsolutePath.Split('/');
+            if (parts.Length == 6 && parts[1] == "jianglai" && parts[2] == "island" && parts[3] == "uploads" &&
+                parts[4].Length == 32 && parts[4].All(Uri.IsHexDigit) && parts[5] == file)
+                return $"{GitLabApi}/uploads/{parts[4]}/{file}";
         }
         return null;
     }
@@ -406,10 +434,23 @@ internal sealed class ReleaseSettings : StackPanel
         CancellationToken cancellationToken)
     {
         string url = asset.FromGitLab
-            ? $"{GitLabApi}/releases/v{asset.Version}/downloads/Island.exe"
+            ? asset.PackageUrl ?? $"{GitLabApi}/releases/v{asset.Version}/downloads/Island.exe"
             : $"{LegacyReleasesPage}/download/v{asset.Version}/Island.exe";
-        using var response = await OpenDownloadAsync(url, asset.FromGitLab ? token : null, cancellationToken);
-        await SaveAssetAsync(response, asset, path, progress, cancellationToken);
+        try
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attempt.CancelAfter(TimeSpan.FromMinutes(8));
+            using var response = await OpenDownloadAsync(url, asset.FromGitLab ? token : null, attempt.Token);
+            await SaveAssetAsync(response, asset, path, progress, attempt.Token);
+        }
+        catch (Exception ex) when (asset.FromGitLab && !cancellationToken.IsCancellationRequested &&
+            ex is HttpRequestException or OperationCanceledException or InvalidDataException or IOException or FormatException)
+        {
+            // Keep the selected version and its trusted size and digest when switching mirrors.
+            File.Delete(path);
+            progress.Report(0);
+            await DownloadAsync(asset with { FromGitLab = false, PackageUrl = null }, path, null, progress, cancellationToken);
+        }
     }
 
     private static async Task<HttpResponseMessage> OpenDownloadAsync(string url, string? token, CancellationToken cancellationToken)
