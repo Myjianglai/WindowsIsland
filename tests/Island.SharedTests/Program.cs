@@ -88,6 +88,20 @@ Check(codexLog.Read(codexLogPath) is { State: "出错" }, "Windows Codex 识别�
 WriteCodexEvent("task_started", "third");
 WriteCodexEvent("turn_aborted", "third");
 Check(codexLog.Read(codexLogPath) is { State: "已中断" }, "Windows Codex 识别中断的轮次");
+var resumedPath = Path.Combine(codexLogFolder,$"rollout-test-{codexThread}_{Guid.NewGuid()}.jsonl");
+File.Move(codexLogPath,resumedPath);
+codexLogPath = resumedPath;
+WriteCodexEvent("task_started","fourth");
+Check(CodexTurnLog.FindTranscript(codexHome,codexThread.ToString(),null,codexDate)==resumedPath &&
+    codexLog.Discover(codexHome,codexDate.AddSeconds(1),[]).Any(s=>s.Id==codexThread.ToString()),"未收到钩子时从双 ID 日志恢复运行中的主会话");
+File.AppendAllText(resumedPath,new string(' ',2200000)+"\n");
+Check(codexLog.Discover(codexHome,codexDate.AddSeconds(7),[]).Any(s=>s.Path==resumedPath),"长对话的开始事件超出读取窗口后仍保持运行状态");
+Check(new CodexTurnLog().Discover(codexHome,codexDate.AddSeconds(7),[]).Any(s=>s.Path==resumedPath),"冷启动恢复大日志中的运行会话");
+WriteCodexEvent("task_complete","fourth");
+Check(!codexLog.Discover(codexHome,codexDate.AddSeconds(13),[]).Any(s=>s.Path==resumedPath),"已完成任务不被日志扫描重新激活");
+WriteCodexEvent("task_started","fifth");
+File.SetLastWriteTimeUtc(resumedPath,codexDate.UtcDateTime.AddDays(-3));
+Check(codexLog.Discover(codexHome,codexDate.AddSeconds(19),[]).Any(s=>s.Path==resumedPath),"旧目录日志写入时间滞后时按长度变化恢复新轮次");
 Check(CalendarStore.TryLocation("webcal://example.com/calendar.ics",out var url)&&url!.Scheme=="https","日历订阅统一为 HTTPS");
 Check(!CalendarStore.TryLocation("http://example.com/calendar.ics",out _),"拒绝明文日历订阅地址");
 var springBreak = new AgendaEvent("break", "春节（休）", new DateTime(2030, 1, 29), new DateTime(2030, 2, 5), true, true, false);
@@ -316,7 +330,17 @@ Directory.Delete(LocalDataStore.DirectoryPath,recursive:true);
 var agentOptions=new AgentOptions(Approval:true);
 agentOptions.Save();
 AgentApprovals.Heartbeat();
-Check(AgentInventory.Tools.Length==19&&AgentInventory.Tools.Count(x=>x.HookFile is not null)==3,"Agent 目录覆盖 Windows 的 19 个工具与三类钩子");
+foreach(var (source,payload) in new[]{
+    ("Cursor","{\"conversation_id\":\"test\",\"hook_event_name\":\"beforeSubmitPrompt\"}"),
+    ("Gemini","{\"session_id\":\"test\",\"hook_event_name\":\"BeforeAgent\"}"),
+    ("Windsurf","{\"trajectory_id\":\"test\",\"agent_action_name\":\"pre_user_prompt\"}"),
+    ("CopilotStart","{\"sessionId\":\"test\"}"),
+    ("Droid","{\"session_id\":\"test\",\"hook_event_name\":\"UserPromptSubmit\"}")})
+{
+    using var json=System.Text.Json.JsonDocument.Parse(payload);
+    Check(AgentHooks.FromPayload(source,json.RootElement)?.State=="运行中",source+" 会话开始事件");
+}
+Check(AgentInventory.Tools.Length==22&&AgentInventory.Tools.Count(x=>x.HookFile is not null)==8,"Agent 目录覆盖 22 个工具与八类钩子");
 Check(!agentOptions.WithSource("Qwen",false).SourceEnabled("Qwen")&&agentOptions.SourceEnabled("Claude"),"Agent 来源开关相互独立");
 using(var payload=System.Text.Json.JsonDocument.Parse("""{"session_id":"question-test","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","cwd":"/Test"}"""))
 {

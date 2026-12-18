@@ -58,7 +58,7 @@ internal sealed class ReleaseSettings : StackPanel
             if (_prepared is not null || InstallGate.CurrentCount == 0 || _offer is not null ||
                 !Reminder.ShouldPrompt(Current, asset.Version, DateTimeOffset.UtcNow)) return;
             var notes = asset.FromGitLab ? asset.Notes : await GitHubNotesAsync(asset.Version, token);
-            if (token.IsCancellationRequested || !Reminder.Enabled || _latest != asset || _prepared is not null ||
+            if (WorkMode.Active || token.IsCancellationRequested || !Reminder.Enabled || _latest != asset || _prepared is not null ||
                 InstallGate.CurrentCount == 0) return;
             void Decide(bool skip)
             {
@@ -105,6 +105,7 @@ internal sealed class ReleaseSettings : StackPanel
         var install = new Button { Content = "下载更新", IsEnabled = false };
         var open = new Button { Content = "打开 GitLab 发布页" };
         var tokenInput = new PasswordBox { MaxLength = 512 };
+        var maskedToken = new SavedSecret(tokenInput);
         var saveToken = PrimaryButton("保存令牌");
         var clearToken = new Button { Content = "移除令牌" };
         var status = Note("");
@@ -179,7 +180,7 @@ internal sealed class ReleaseSettings : StackPanel
         var labelRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7), Children = { tokenLabel, tokenStatus } };
         Children.Add(Card(new StackPanel { Children =
         {
-            credentials, labelRow, WithActions(tokenInput, Actions(saveToken, clearToken), 480)
+            credentials, labelRow, WithActions(maskedToken, Actions(saveToken, clearToken), 480)
         } }));
         ReleaseAsset? available = null;
         bool busy = false;
@@ -187,6 +188,7 @@ internal sealed class ReleaseSettings : StackPanel
         try
         {
             token = LocalDataStore.ReadProtected<string>(GitLabTokenFile);
+            maskedToken.SetSaved(!string.IsNullOrEmpty(token));
             if (token is not null) tokenStatus.Text = "令牌已加密保存。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
@@ -233,6 +235,7 @@ internal sealed class ReleaseSettings : StackPanel
                 if (value is null) File.Delete(Path.Combine(LocalDataStore.DirectoryPath, GitLabTokenFile));
                 else LocalDataStore.WriteProtected(GitLabTokenFile, value);
                 token = value;
+                maskedToken.SetSaved(!string.IsNullOrEmpty(value));
                 tokenInput.Clear();
                 available = null;
                 tokenStatus.Text = value is null ? "已移除 GitLab 令牌。" : "令牌已加密保存。点击「检查更新」验证访问权限。";
@@ -247,6 +250,7 @@ internal sealed class ReleaseSettings : StackPanel
         saveToken.Click += (_, _) =>
         {
             var value = tokenInput.Password.Trim();
+            if (value.Length == 0 && !string.IsNullOrEmpty(token)) { tokenStatus.Text = "已保留原令牌。"; return; }
             if (value.Length == 0 || value.Any(c => c < '!' || c > '~'))
             {
                 tokenStatus.Text = "请输入有效的 GitLab 访问令牌。";

@@ -43,6 +43,9 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
     {
         var cache = new Dictionary<Guid, CachedResult>();
         var balanceHistory = new QuotaBalanceHistory();
+        var trends = new QuotaTrends();
+        var usage = new ClaudeModelUsage();
+        long sampleSlot = -1;
         int lastRefresh = Volatile.Read(ref _refreshVersion);
         string? lastFingerprint = null;
         while (!cancellationToken.IsCancellationRequested)
@@ -51,9 +54,19 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
             if (refreshVersion != lastRefresh)
             {
                 cache.Clear();
+                lastFingerprint = null;
                 lastRefresh = refreshVersion;
             }
             var accounts = store.Load();
+            ModelTokens[] tokens = [];
+            if (ClaudeModelUsage.Enabled)
+            {
+                try { tokens = await Task.Run(() => usage.Read(ClaudeModelUsage.Root,DateTimeOffset.UtcNow,cancellationToken),cancellationToken); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+                if (tokens.Length > 0 && accounts.All(a => a.Service != QuotaService.Claude))
+                    accounts.Add(ClaudeModelUsage.Local);
+            }
+            else usage = new ClaudeModelUsage();
             if (WorkBuddySessions.Detected && accounts.All(account => account.Service != QuotaService.WorkBuddy))
                 accounts.Add(WorkBuddyUsage.LocalAccount);
             foreach (var deleted in cache.Keys.Except(accounts.Select(account => account.Id)).ToArray())
@@ -71,7 +84,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                     return item;
                 }
                 var status = await LoadStatusAsync(account, now, cancellationToken);
-                return new CachedResult(account, status, NextRefresh(account.Service, status, now));
+                return new CachedResult(account, status, NextRefresh(account.Service, status, now), now);
             }).ToArray();
             var results = await Task.WhenAll(pending);
             foreach (var result in results)
@@ -82,10 +95,12 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                     _metrics[result.Account.Id] = metrics;
                 }
             }
-            var snapshot = balanceHistory.AttachReference(new QuotaSnapshot(results.Select(result => result.Status).ToArray()));
+            var snapshot = balanceHistory.AttachReference(new QuotaSnapshot(ClaudeModelUsage.Attach(results.Select(result => result.Status).ToArray(),tokens)));
             var fingerprint = JsonSerializer.Serialize(snapshot);
-            if (fingerprint != lastFingerprint)
+            if (fingerprint != lastFingerprint || sampleSlot != now.ToUnixTimeSeconds() / 300)
             {
+                sampleSlot = now.ToUnixTimeSeconds() / 300;
+                snapshot = trends.Capture(snapshot, accounts, now, cancellationToken, results.ToDictionary(r => r.Account.Id, r => r.SampleTime));
                 await publisher.PublishAsync(new IslandEvent(Id, IslandEventType.Quota, "AI 额度", quota: snapshot),
                     cancellationToken);
                 lastFingerprint = fingerprint;
@@ -94,7 +109,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
         }
     }
 
-    private sealed record CachedResult(QuotaAccount Account, QuotaAccountStatus Status, DateTimeOffset NextRefresh);
+    private sealed record CachedResult(QuotaAccount Account, QuotaAccountStatus Status, DateTimeOffset NextRefresh, DateTimeOffset SampleTime);
 
     private static async Task<QuotaAccountStatus> LoadStatusAsync(QuotaAccount account, DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -108,7 +123,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                 QuotaService.Codex => await CodexQuotaClient.ReadAsync(account, now, cancellationToken),
                 QuotaService.Cursor => await LocalAiDiscovery.CursorStatusAsync(account, cancellationToken),
                 QuotaService.WorkBuddy => await Task.Run(() => WorkBuddyUsage.Read(account, now, cancellationToken), cancellationToken),
-                _ => Status(account, "未知", "暂时无法读取额度")
+                _ => await CustomAsync(account, cancellationToken)
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -120,6 +135,40 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
             // 对每个账号独立处理读取失败。异常可包含本机路径或远端响应，因此不记录。
             return Status(account, "未知", "暂时无法读取额度");
         }
+    }
+
+    private sealed record Usage(decimal? Used, decimal? Total, string? Unit, DateTimeOffset? Reset);
+
+    internal static async Task<QuotaAccountStatus> CustomAsync(QuotaAccount account, CancellationToken token)
+    {
+        var usage = new Usage(account.Consumed, account.Limit, account.Unit, null);
+        var source = "手动记录";
+        if (account.LocalPath.Length > 0)
+        {
+            source = "本地 JSON";
+            try
+            {
+                var file = new FileInfo(account.LocalPath);
+                if (!file.Exists || file.Length > 131072) return Status(account, "未知", "请检查本地用量文件，最大 128 KB");
+                await using var stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                usage = await JsonSerializer.DeserializeAsync<Usage>(stream, JsonSerializerOptions.Web, token) ?? throw new JsonException();
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                return Status(account, "未知", "无法读取本地 JSON，请检查文件内容和访问权限");
+            }
+        }
+        if (usage.Total is not > 0 || usage.Used is not >= 0)
+            return Status(account, "未知", source == "手动记录" ? "请在账号设置中填写用量或绑定 JSON 文件" : "需要有效的 used 和 total 字段");
+        var unit = string.IsNullOrWhiteSpace(usage.Unit) ? "次" : usage.Unit.Trim();
+        if (unit.Length > 12) return Status(account, "未知", "单位名称过长");
+        double percent = (double)usage.Used.Value / (double)usage.Total.Value * 100;
+        var amount = $"{usage.Used:0.####} / {usage.Total:0.####} {unit}";
+        return Status(account, amount, source, $"剩余 {Math.Max(0, usage.Total.Value - usage.Used.Value):0.####} {unit}") with
+        {
+            Remaining = $"{Math.Max(0, usage.Total.Value - usage.Used.Value):0.####} {unit}",
+            Metrics = [new QuotaMetric("usage", amount, percent, usage.Reset)]
+        };
     }
 
     private static async Task<QuotaAccountStatus> ClaudeAsync(QuotaAccount account, DateTimeOffset now,
@@ -258,5 +307,5 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
     }
 
     internal static QuotaAccountStatus Status(QuotaAccount account, string brief, params string[] details) =>
-        new(account.Service.ToString(), account.Name, account.Color, account.Pinned, brief, details, null, account.RingKeys, account.Id);
+        new(account.Brand, account.Name, account.Color, account.Pinned, brief, details, null, account.RingKeys, account.Id);
 }

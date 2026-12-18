@@ -46,7 +46,7 @@ internal sealed class IslandHome : Viewbox
         _completed.Text = hours.Completed;
         _planned.Text = hours.Planned;
         _due.Text = hours.Due;
-        _jiraTile.ToolTip = hours.Hint;
+        _jiraTile.ToolTip = (hours.Hint + "\n点击查看 Jira 任务列表").Trim();
     }
 
     private readonly Button _waterMinus = ExpandedTabs.MakeFlatButton("−");
@@ -59,7 +59,7 @@ internal sealed class IslandHome : Viewbox
     private TimeSpan _focusLeft = TimeSpan.FromMinutes(25);
     private HomeHabits _state = Load();
 
-    public IslandHome(Action openTodo, Action openSystem, Action openDevices)
+    public IslandHome(Action openTodo, Action openSystem, Action openDevices, Action openJira)
     {
         Stretch = Stretch.Uniform;
         StretchDirection = StretchDirection.DownOnly;
@@ -80,7 +80,10 @@ internal sealed class IslandHome : Viewbox
         System.Windows.Automation.AutomationProperties.SetName(note, "打开今日待办");
         note.Click += (_, _) => openTodo();
         DockPanel.SetDock(note, Dock.Bottom);
+        var claims = Reimbursement.HomeEntry();
+        DockPanel.SetDock(claims, Dock.Bottom);
         clock.Children.Add(note);
+        clock.Children.Add(claims);
         clock.Children.Add(Stack(_date, _clock));
         var large = Tile(clock);
         Grid.SetRowSpan(large, 2);
@@ -125,8 +128,17 @@ internal sealed class IslandHome : Viewbox
         var graph = new Canvas { Width = 111, Height = 26, Margin = new Thickness(0, 5, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         graph.Children.Add(_trend);
         Add(1, 2, Card("⌁", "网速", Stack(_down, _up, graph)));
-        _jiraTile = Tile(Stack(StatusHeader("Jira 工时", _jiraStatus),
-            StatusHeader("已完成", _completed), StatusHeader("已分配", _planned), StatusHeader("应结算", _due)));
+        var jira = ExpandedTabs.MakeFlatButton("");
+        jira.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        jira.Cursor = System.Windows.Input.Cursors.Hand;
+        jira.Click += (_, _) => openJira();
+        System.Windows.Automation.AutomationProperties.SetName(jira, "查看 Jira 任务列表");
+        jira.Content = Stack(StatusHeader("Jira 工时", _jiraStatus),
+            StatusHeader("已完成", _completed), StatusHeader("已分配", _planned), StatusHeader("应结算", _due));
+        _jiraTile = Tile(jira);
+        jira.Margin = new Thickness(0);
+        jira.Padding = _jiraTile.Padding;
+        _jiraTile.Padding = new Thickness(0);
         Add(1, 3, _jiraTile);
         ShowHours(JiraHomeHours.Create(null, null, JiraSettlementPeriod.At(DateTime.Now), 0, null, false));
         var water = ExpandedTabs.MakeFlatButton("＋");
@@ -219,7 +231,7 @@ internal sealed class IslandHome : Viewbox
                 Save(_state with { Day = now.Date, Water = _state.Day == now.Date ? _state.Water : 0,
                     FocusMinutes = (_state.Day == now.Date ? _state.FocusMinutes : 0) + 25 });
                 ShowHabits(now.Date);
-                System.Media.SystemSounds.Asterisk.Play();
+                if (!WorkMode.Active) System.Media.SystemSounds.Asterisk.Play();
             }
         }
         _remaining.Text = TimeSpan.FromSeconds(Math.Ceiling(_focusLeft.TotalSeconds)).ToString(@"mm\:ss");

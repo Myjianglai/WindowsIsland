@@ -68,10 +68,10 @@ internal static partial class AgentHooks
             bool installed = false, executableExists = true;var found=new HashSet<string>();
             if (!json.RootElement.TryGetProperty("hooks", out var hooks)) return (false, false);
             foreach (var group in hooks.EnumerateObject())
-                foreach (var matcher in group.Value.EnumerateArray())
-                    if (matcher.TryGetProperty("hooks", out var entries)) foreach (var entry in entries.EnumerateArray())
+                foreach (var matcher in group.Value.ValueKind==JsonValueKind.Array ? group.Value.EnumerateArray().ToArray() : [])
+                    foreach(var entry in matcher.TryGetProperty("hooks",out var entries)?entries.EnumerateArray().ToArray():new[]{matcher})
                     {
-                        var command = Read(entry, "command");
+                        var command = Read(entry, source=="Copilot"?"bash":"command");
                         if (command is null || !command.Contains("--agent-hook " + source, StringComparison.Ordinal)) continue;
                         installed = true;found.Add(group.Name);
                         // Installer quotes the executable. This check is informational; never execute a config command.

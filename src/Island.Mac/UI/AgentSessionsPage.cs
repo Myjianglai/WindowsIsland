@@ -17,9 +17,10 @@ internal sealed partial class IslandWindow
         int active = recent.Count(item => item.State is "运行中" or "待确认");
         PageHeading("AI 会话", $"最近 24 小时收到 {recent.Length} 个会话 · {active} 条运行或待确认记录");
         var sources = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*") };
-        var agentSources=new[]{"Codex","Claude","Qwen","WorkBuddy"};
+        var agentSources=AgentInventory.Tools.Where(t=>t.HookFile!=null||t.Id=="WorkBuddy").Select(t=>t.Id).ToArray();
         sources.ColumnDefinitions=new ColumnDefinitions("*,8,*,8,*,8,*");
-        for (int i = 0; i < 4; i++)
+        sources.RowDefinitions=new RowDefinitions("Auto,Auto,Auto");
+        for (int i = 0; i < agentSources.Length; i++)
         {
             string source = agentSources[i];
             var entries = recent.Where(item => item.Source == source).ToArray();
@@ -29,10 +30,10 @@ internal sealed partial class IslandWindow
             var card = Card(new StackPanel { Spacing = 5, Children = { Text(source == "Claude" ? "Claude Code" : source, 15),
                 Muted($"{entries.Length} 个会话 · {status}", 11),
                 Muted(latest is null ? "最近 24 小时尚未收到事件" : $"最近事件 {latest.Time.ToLocalTime():MM-dd HH:mm:ss}", 11) } });
-            Grid.SetColumn(card, i * 2); sources.Children.Add(card);
+            Grid.SetRow(card,i/4);Grid.SetColumn(card, i%4 * 2); sources.Children.Add(card);
         }
         _body.Children.Add(sources);
-        var filters = new ComboBox { ItemsSource = new[] { "全部来源", "Codex", "Claude","Qwen","WorkBuddy" }, SelectedItem = _agentSource, MinWidth = 130 };
+        var filters = new ComboBox { ItemsSource = agentSources.Prepend("全部来源").ToArray(), SelectedItem = _agentSource, MinWidth = 130 };
         filters.SelectionChanged += (_, _) => { var value = filters.SelectedItem as string ?? "全部来源"; if (value != _agentSource) { _agentSource = value; ShowAgents(); } };
         var running = new CheckBox { Content = "仅运行 / 待确认记录", IsChecked = _onlyActiveAgents };
         running.IsCheckedChanged += (_, _) => { if (_onlyActiveAgents != (running.IsChecked == true)) { _onlyActiveAgents = running.IsChecked == true; ShowAgents(); } };

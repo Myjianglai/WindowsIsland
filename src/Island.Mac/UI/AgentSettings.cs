@@ -26,6 +26,7 @@ internal sealed partial class IslandWindow
     }
     private static Control AgentBrand(string source)
     {
+        if(VectorBrand(source) is {} vector)return vector;
         var asset=source switch{"Claude"=>"claude-code","Qwen"=>"qwen","Copilot"=>"copilot","TraeCN"=>"trae",_=>source.ToLowerInvariant()};
         try
         {
@@ -112,6 +113,11 @@ internal sealed partial class IslandWindow
                 Avalonia.Automation.AutomationProperties.SetName(toggle,tool.Name);
                 toggle.IsCheckedChanged+=(_,_)=>SaveAgents(_agents.WithSource(tool.Id,toggle.IsChecked==true));
                 contents.Children.Add(toggle);
+                if(tool.HookFile!=null) label.Children.Add(ActionButton("安装 / 修复",()=>
+                {
+                    if(!_previewMode)AgentHooks.Install([tool.Id]);
+                    RenderSettings("AI 会话");return Task.CompletedTask;
+                }));
             }
             var card=Card(contents,true);ToolTip.SetTip(card,tool.Directory);
             card.Width=245;card.Padding=new Thickness(10);card.Margin=new Thickness(0,0,8,8);

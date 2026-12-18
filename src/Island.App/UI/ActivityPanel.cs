@@ -29,7 +29,7 @@ internal sealed record ActivityOptions(bool Enabled = true, bool Codex = true, b
     bool Qwen = true, bool ApprovalInForeground = true, bool ReplyMarkers = false,
     string[]? ExtraChats = null, MessageReminder Reminder = MessageReminder.Panel, bool CopyVerificationCode = true,
     bool ClearOpenedMessage = true, Dictionary<string, bool>? MessageDetails = null, bool WorkBuddy = true,
-    string[]? ApprovalAgents = null);
+    string[]? ApprovalAgents = null, string[]? HiddenAgents = null);
 
 internal sealed record AgentActivity(string Id, string Source, string Title, string State, string Detail,
     string Request, DateTimeOffset Time, string? Model = null, string? Tool = null, string? Prompt = null,
@@ -40,7 +40,7 @@ internal sealed record AgentActivity(string Id, string Source, string Title, str
 
 internal sealed partial class ActivityPanel
 {
-    private static readonly string Folder = Path.Combine(LocalDataStore.DirectoryPath, "agent");
+    private static readonly string Folder = Path.Combine(IslandStorage.DefaultPath, "agent");
     private readonly Dictionary<(string, string), AgentActivity> _sessions = new();
     private static readonly TimeSpan SessionRetention = TimeSpan.FromHours(2);
     private (string Source, string Id)? _failedSession;
@@ -58,11 +58,14 @@ internal sealed partial class ActivityPanel
     private string _messageChannel = "全部";
     public Action? OpenMessageSettings { get; set; }
     public IslandEvent? Latest => Options.Messages ? _history.FirstOrDefault(x => x.Unread)?.Event : null;
-    public int PreviewMessageCount => _history.Count(entry => entry.Unread);
+    private static bool CanPreview(MessageEntry entry) =>
+        entry.Unread && !WorkMode.Active && entry.ReceivedTick > QuietBoundary;
+    public int PreviewMessageCount => Options.Messages ? _history.Count(CanPreview) : 0;
     public int UnreadCount => Options.Messages ? _history.Count(x => x.Unread) : 0;
-    public IslandEvent? CompactMessage => Options.Messages &&
+    internal static long QuietBoundary;
+    public IslandEvent? CompactMessage => Options.Messages && !WorkMode.Active &&
         _history.FirstOrDefault(x => x.Unread) is { } latest &&
-        System.Diagnostics.Stopwatch.GetElapsedTime(latest.ReceivedTick) < TimeSpan.FromSeconds(Options.Seconds)
+        latest.ReceivedTick > QuietBoundary && System.Diagnostics.Stopwatch.GetElapsedTime(latest.ReceivedTick) < TimeSpan.FromSeconds(Options.Seconds)
             ? latest.Event : null;
     public event Action? UnreadChanged;
     public event Action? MessageDetailsChanged;
@@ -98,7 +101,7 @@ internal sealed partial class ActivityPanel
         foreach (var account in workBuddy is null ? accounts : accounts.Append(workBuddy))
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 0) };
-            row.Children.Add(SourceIcon(account.Service));
+            row.Children.Add(QuotaBrand.Icon(account.Service, 21));
             if (account.Service == "WorkBuddy")
             {
                 var label = ExpandedTabs.Label(account.Summary, 12);
@@ -146,7 +149,7 @@ internal sealed partial class ActivityPanel
 
     public ActivityPanel()
     {
-        UpgradeInstalledHook();
+        _ = UpgradeInstalledHookAsync();
         try
         {
             var saved = LocalDataStore.ReadProtected<AgentActivity[]>("agent-sessions.bin") ?? [];
@@ -202,7 +205,8 @@ internal sealed partial class ActivityPanel
     private static bool SourceEnabled(string source) => source switch
     {
         "Codex" => Options.Codex, "Claude" => Options.Claude, "Qwen" => Options.Qwen,
-        "WorkBuddy" => Options.WorkBuddy, _ => false
+        "WorkBuddy" => Options.WorkBuddy,
+        _ => AgentInventory.Tools.Any(t => t.Id == source && t.HookFile != null) && Options.HiddenAgents?.Contains(source) != true
     };
     private static bool Visible(AgentActivity x) => Options.Enabled && SourceEnabled(x.Source);
 
@@ -216,7 +220,9 @@ internal sealed partial class ActivityPanel
     private bool RemoveExpiredSessions()
     {
         var cutoff = DateTimeOffset.UtcNow - SessionRetention;
-        var expired = _sessions.Where(pair => pair.Value.Time < cutoff).Select(pair => pair.Key).ToArray();
+        var expired = _sessions.Where(pair => pair.Value.Time < cutoff &&
+            !(pair.Value.Source == "Codex" && NeedsCodexTurnEnd(pair.Value) &&
+              _codexActivity.GetValueOrDefault(pair.Value.Id) >= cutoff)).Select(pair => pair.Key).ToArray();
         if (expired.Length == 0) return false;
         foreach (var key in expired) _sessions.Remove(key);
         try { SaveSessions(); }
@@ -308,6 +314,9 @@ internal sealed partial class ActivityPanel
                     activity.Title is null || !Visible(activity) || DateTimeOffset.UtcNow - activity.Time > SessionRetention) continue;
                 var age = DateTimeOffset.UtcNow - activity.Time;
                 bool announce = !restoring && age >= TimeSpan.Zero && age <= TimeSpan.FromMinutes(3);
+                if (activity.Source == "Codex" && activity.TranscriptPath is { Length: > 0 } transcript &&
+                    CodexTurnLog.ThreadId(transcript) is { } thread)
+                    activity = activity with { Id = thread };
                 if (activity.HookEvent == "PreCompact")
                 {
                     if (announce) ReportReminder(QueueReminder, AgentNoticeKind.Compact, activity);
@@ -516,7 +525,7 @@ internal sealed partial class ActivityPanel
         if (single)
         {
             if (demo is not null) return CreateMessageCard(new MessageEntry(demo, DateTimeOffset.Now, 0, true), dismissed, demo: true);
-            if (_history.FirstOrDefault(item => item.Unread) is { } newest) return CreateMessageCard(newest, dismissed);
+            if (_history.FirstOrDefault(CanPreview) is { } newest) return CreateMessageCard(newest, dismissed);
         }
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
         var all = ExpandedTabs.MakeFlatButton("全部消息  ›");
@@ -547,7 +556,7 @@ internal sealed partial class ActivityPanel
         if (demo is not null)
             latest.Children.Add(CreateMessageCard(new MessageEntry(demo, DateTimeOffset.Now, 0, true), dismissed, demo: true));
         else
-            foreach (var entry in _history.Where(item => item.Unread).Take(8))
+            foreach (var entry in _history.Where(CanPreview).Take(8))
                 latest.Children.Add(CreateMessageCard(entry, dismissed));
         if (latest.Children.Count == 0)
         {
@@ -890,7 +899,7 @@ internal sealed partial class ActivityPanel
             var empty = ExpandedTabs.Label("最近 2 小时没有 Agent 会话", 14);
             empty.FontWeight = FontWeights.SemiBold;
             empty.TextAlignment = TextAlignment.Center;
-            var help = ExpandedTabs.Label("在 Codex、Claude Code、Qwen Code 或 WorkBuddy 中开始对话后，会话会显示在这里", 12, IslandTheme.Muted);
+            var help = ExpandedTabs.Label("在「设置 · AI 会话」安装钩子并重启对应 Agent，或在 WorkBuddy 中开始对话", 12, IslandTheme.Muted);
             help.TextAlignment = TextAlignment.Center;
             help.TextWrapping = TextWrapping.Wrap;
             help.Margin = new Thickness(0, 5, 0, 0);
@@ -935,10 +944,10 @@ internal sealed partial class ActivityPanel
         catch (Exception) { return null; }
     }
 
-    private void OpenSessionAndNotify(AgentActivity item)
+    private async void OpenSessionAndNotify(AgentActivity item)
     {
         var key = SessionKey(item);
-        if (!OpenSession(item))
+        if (!await OpenSession(item))
         {
             if (_failedSession == key) return;
             _failedSession = key;
@@ -955,9 +964,9 @@ internal sealed partial class ActivityPanel
         item.WindowKey?.StartsWith("orca:", StringComparison.OrdinalIgnoreCase) == true ||
         string.Equals(Path.GetFileName(item.HostPath), "Orca.exe", StringComparison.OrdinalIgnoreCase);
 
-    private static bool OpenOrca(AgentActivity item)
+    private static bool FocusHost(AgentActivity item, string name)
     {
-        var hosts = Process.GetProcessesByName("Orca");
+        var hosts = Process.GetProcessesByName(name);
         try
         {
             foreach (var host in hosts.OrderByDescending(process => process.Id == item.HostPid))
@@ -977,7 +986,63 @@ internal sealed partial class ActivityPanel
         finally { foreach (var host in hosts) host.Dispose(); }
     }
 
-    private static bool OpenSession(AgentActivity item)
+    private static async Task<bool> SwitchConversation(AgentActivity item, bool paseo)
+    {
+        try
+        {
+            var key = item.WindowKey?.Split(':', 2);
+            if (key is not [_, { Length: > 0 } id]) return false;
+            ProcessStartInfo info;
+            if (paseo)
+            {
+                if (id.Length > 128 || !char.IsAsciiLetterOrDigit(id[0]) ||
+                    !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return false;
+                var shim = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "paseo.cmd");
+                if (!File.Exists(shim)) return false;
+                // The desktop installer writes the bundled CLI location into its user shim.
+                // Run the bundled entry point directly so no command interpreter is launched.
+                const string prefix = "set \"BUNDLED_CLI=";
+                var line = File.ReadLines(shim).FirstOrDefault(x => x.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+                if (line == null) return false;
+                var cli = line[prefix.Length..].TrimEnd('"');
+                if (!Path.IsPathFullyQualified(cli) || !File.Exists(cli)) return false;
+                var resources = Directory.GetParent(cli)?.Parent?.FullName;
+                if (resources == null) return false;
+                var exe = Path.GetFullPath(Path.Combine(resources, "..", "Paseo.exe"));
+                var runner = Path.Combine(resources, "app.asar.unpacked", "dist", "daemon", "node-entrypoint-runner.js");
+                if (!File.Exists(exe) || !File.Exists(runner)) return false;
+                info = new(exe);
+                info.Environment["ELECTRON_RUN_AS_NODE"] = "1";
+                info.Environment["PASEO_NODE_ENV"] = "production";
+                info.Environment["PASEO_CLI"] = cli;
+                info.ArgumentList.Add(runner);
+                info.ArgumentList.Add("node-script");
+                info.ArgumentList.Add(Path.Combine(resources, "app.asar", "node_modules", "@getpaseo", "cli", "dist", "index.js"));
+                info.ArgumentList.Add("agent");
+                info.ArgumentList.Add("open");
+                info.ArgumentList.Add(id);
+            }
+            else
+            {
+                if (int.TryParse(id, out _)) return false; // Older hooks used a process ID.
+                var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Programs", "orca", "resources", "bin", "orca.exe");
+                if (!File.Exists(exe)) return false;
+                info = new(exe, "terminal switch --json");
+                info.Environment["ORCA_PANE_KEY"] = id;
+            }
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            using var process = Process.Start(info);
+            if (process == null) return false;
+            using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await process.WaitForExitAsync(timeout.Token);
+            return process.ExitCode == 0;
+        }
+        catch (Exception) { return false; }
+    }
+
+    internal static async Task<bool> OpenSession(AgentActivity item)
     {
         try
         {
@@ -1005,33 +1070,27 @@ internal sealed partial class ActivityPanel
                 }
                 finally { foreach (var host in hosts) host.Dispose(); }
             }
-            if (IsOrcaSession(item)) return OpenOrca(item);
-            if (item.Source == "Claude" && item.HostPid > 0 && item.HostPath is not null)
+            bool paseo = item.WindowKey?.StartsWith("paseo:", StringComparison.OrdinalIgnoreCase) == true ||
+                string.Equals(Path.GetFileName(item.HostPath), "Paseo.exe", StringComparison.OrdinalIgnoreCase);
+            if (paseo || IsOrcaSession(item))
+            {
+                bool switched = await SwitchConversation(item, paseo);
+                return FocusHost(item, paseo ? "Paseo" : "Orca") || switched;
+            }
+            var hostName = Path.GetFileNameWithoutExtension(item.HostPath)?.ToLowerInvariant();
+            if (hostName is "code" or "cursor" or "windsurf" or "trae")
+                return FocusHost(item, hostName);
+            if (item.Source != "Codex") return false;
+            if (Guid.TryParse(item.Id, out var session))
             {
                 try
                 {
-                    using var host = Process.GetProcessById(item.HostPid);
-                    if (string.Equals(host.MainModule?.FileName, item.HostPath, StringComparison.OrdinalIgnoreCase) &&
-                        host.MainWindowHandle is { } window && window != IntPtr.Zero)
-                    {
-                        if (IsIconic(window)) ShowWindowAsync(window, 9);
-                        if (SetForegroundWindow(window)) return true;
-                    }
+                    using var opened = Process.Start(new ProcessStartInfo($"codex://threads/{session:D}") { UseShellExecute = true });
+                    return true;
                 }
-                catch (Exception) { }
+                catch (System.ComponentModel.Win32Exception) { }
             }
-            if (!Guid.TryParse(item.Id, out var session)) return false;
-            if (item.Source == "Codex")
-            {
-                string url = $"codex://threads/{session:D}";
-                using var opened = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                return true;
-            }
-            var claude = LocalAiDiscovery.FindOnPath("claude.exe") ?? LocalAiDiscovery.FindOnPath("claude.cmd");
-            if (claude is null) return false;
-            using var resumed = Process.Start(new ProcessStartInfo(claude, $"--resume {session:D}") { UseShellExecute = true,
-                WorkingDirectory = Directory.Exists(item.Workspace) ? item.Workspace! : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) });
-            return resumed is not null;
+            return FocusHost(item, "Codex");
         }
         catch (Exception) { return false; }
     }
@@ -1057,6 +1116,13 @@ internal sealed partial class ActivityPanel
 
     public static FrameworkElement SourceIcon(string source)
     {
+        if (AgentInventory.Tools.Any(t => t.Id == source))
+        {
+            var logo = QuotaBrand.Icon(source, 18);
+            logo.ToolTip = source;
+            logo.Margin = new Thickness(3, 0, 5, 0);
+            return logo;
+        }
         string? file = source switch
         {
             "Codex" => "AgentBrands/codex.png", "Claude" or "Claude Code" => "AgentBrands/claude-code.png",
@@ -1110,7 +1176,8 @@ internal sealed partial class ActivityPanel
         var reminders = Settings("消息", "提醒方式");
         var body = new ContentControl { Content = sources, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch };
-        var tabs = SettingsRows.Choices(0, index => body.Content = index == 0 ? sources : reminders, "来源", "提醒方式");
+        var work = WorkMode.Settings();
+        var tabs = SettingsRows.Choices(0, index => body.Content = index switch { 0 => sources, 1 => reminders, _ => work }, "来源", "提醒方式", "工作模式");
         tabs.Margin = new Thickness(0, 0, 0, 16);
         DockPanel.SetDock(tabs, Dock.Top);
         return new DockPanel { Children = { tabs, body } };
@@ -1335,60 +1402,39 @@ internal sealed partial class ActivityPanel
         return row;
     }
 
-    private static void InstallHooks(AgentTool[] tools)
-    {
-        LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options));
-        string script = Path.Combine(Folder, "agent-hook.ps1");
-        WriteManagedHook(script);
-        foreach (var tool in tools)
-            Install(Path.Combine(tool.Directory, tool.HookFile!), tool.Id, tool.Events!);
+    private static readonly WindowsAgentHooks HookManager = new(Folder);
+    private static readonly System.Threading.SemaphoreSlim HookGate = new(1,1);
+    private static string? _hookNotice;
 
-        void Install(string path, string source, string[] events)
-        {
-            var root = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))!.AsObject() : new JsonObject();
-            if (root["hooks"] is null) root["hooks"] = new JsonObject();
-            var hooks = root["hooks"]!.AsObject();
-            foreach (string name in events)
-            {
-                if (hooks[name] is null) hooks[name] = new JsonArray();
-                var groups = hooks[name]!.AsArray();
-                string command = $"powershell.exe -NoProfile -File \"{script}\" {source}";
-                if (groups.OfType<JsonObject>().Any(group => group["hooks"] is JsonArray list &&
-                    list.OfType<JsonObject>().Any(hook => (string?)hook["command"] == command))) continue;
-                var group = new JsonObject { ["hooks"] = new JsonArray(new JsonObject
-                {
-                    ["type"] = "command", ["command"] = command, ["timeout"] = 70
-                }) };
-                if (name == "PreToolUse") group["matcher"] = "AskUserQuestion|request_user_input|ask_user_question";
-                groups.Add(group);
-            }
-            if (File.Exists(path)) File.Copy(path, path + ".island-" + Guid.NewGuid().ToString("N") + ".bak");
-            LocalDataStore.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(root, new JsonSerializerOptions { WriteIndented = true }));
-        }
-    }
-
-    private static void UpgradeInstalledHook()
+    private static async Task<string?> ConfigureHooksAsync(AgentTool[] tools, bool repair)
     {
-        string script = Path.Combine(Folder, "agent-hook.ps1");
-        if (!File.Exists(script)) return;
+        await HookGate.WaitAsync();
         try
         {
-            WriteManagedHook(script);
+            if (!repair)
+            {
+                tools = tools.Where(HookManager.HasInstallation).ToArray();
+                if (tools.Length == 0) return null;
+            }
+            await Task.Run(HookManager.Deploy);
+            var failure = await HookManager.ProbeAsync();
+            if (failure != null) return failure;
             LocalDataStore.WriteAtomic(Path.Combine(Folder, "approval"), ApprovalSources(Options));
+            var errors = new List<string>();
+            foreach (var tool in tools)
+            {
+                try { HookManager.Configure(tool, repair); }
+                catch (Exception ex) { errors.Add(tool.Name + " · " + ex.Message); }
+            }
+            return errors.Count == 0 ? null : string.Join("\n",errors);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { Trace.TraceWarning("Could not refresh the installed Island hook ({0}).", ex.GetType().Name); }
+        finally { HookGate.Release(); }
     }
 
-    private static void WriteManagedHook(string script)
+    private static async Task UpgradeInstalledHookAsync()
     {
-        using var resource = typeof(ActivityPanel).Assembly.GetManifestResourceStream("Island.AgentHook")!;
-        using var buffer = new MemoryStream();
-        buffer.Write([0xef, 0xbb, 0xbf]);
-        resource.CopyTo(buffer);
-        var contents = buffer.ToArray();
-        if (!File.Exists(script) || !File.ReadAllBytes(script).AsSpan().SequenceEqual(contents))
-            LocalDataStore.WriteAtomic(script, contents);
+        try { _hookNotice = await ConfigureHooksAsync(AgentInventory.Tools, false); }
+        catch (Exception ex) { _hookNotice = "自动迁移未完成 · " + ex.Message; }
     }
 
     private static byte[] ApprovalSources(ActivityOptions options) => System.Text.Encoding.ASCII.GetBytes(

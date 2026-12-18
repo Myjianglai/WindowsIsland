@@ -85,6 +85,7 @@ internal sealed partial class IslandWindow
                 {
                     MacReleaseUpdates.Credential.Delete();
                     tokenBox.Text = "";
+                    tokenBox.Watermark="未配置";
                     credentialStatus.Text = "已移除令牌。";
                 }
                 if (saveToken)
@@ -94,13 +95,14 @@ internal sealed partial class IslandWindow
                         throw new ArgumentException("请输入有效的 GitLab 访问令牌。");
                     asset = await MacReleaseUpdates.Check(candidate, _lifetime.Token);
                     MacReleaseUpdates.Credential.Save(candidate);
-                    token = candidate;
+                    token = candidate;tokenBox.Watermark="已保存 · 登录钥匙串";
                     tokenBox.Text = "";
                     credentialStatus.Text = "令牌已存入登录钥匙串。";
                 }
                 else
                 {
                     token = MacReleaseUpdates.Credential.Read<string>();
+                    tokenBox.Watermark=token==null?"未配置":"已保存 · 登录钥匙串";
                     if (!forget) credentialStatus.Text = token is null ? "尚未保存令牌。" : "令牌已存入登录钥匙串。";
                     asset = await MacReleaseUpdates.Check(token, _lifetime.Token);
                 }

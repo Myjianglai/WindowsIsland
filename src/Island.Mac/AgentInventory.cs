@@ -32,12 +32,15 @@ internal static class AgentInventory
             ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest", "PreCompact", "PreToolUse"]),
         new("Qwen", "Qwen Code", FromEnvironment("QWEN_CONFIG_DIR",".qwen"), "QWEN.md", "qwen", "settings.json",
             ["UserPromptSubmit", "Stop", "StopFailure", "PermissionRequest", "PreCompact", "PreToolUse"]),
+        new("Gemini","Gemini CLI",UnderHome(".gemini"),"GEMINI.md","gemini","settings.json",["BeforeAgent","AfterAgent"]),
+        new("Windsurf","Windsurf",UnderHome(".codeium/windsurf"),"","windsurf","hooks.json",["pre_user_prompt","post_cascade_response"]),
+        new("Cline","Cline",UnderHome(".cline"),"","cline"),
         new("OpenCode", "OpenCode", Path.Combine(FromEnvironment("XDG_CONFIG_HOME", ".config"), "opencode"), "AGENTS.md", "opencode"),
-        new("Copilot", "GitHub Copilot CLI", FromEnvironment("COPILOT_HOME", ".copilot"), "copilot-instructions.md", "copilot"),
+        new("Copilot", "GitHub Copilot CLI", FromEnvironment("COPILOT_HOME", ".copilot"), "copilot-instructions.md", "copilot","hooks/island.json",["userPromptSubmitted","agentStop"]),
         new("WorkBuddy", "WorkBuddy", MacWorkBuddySessions.Roots.FirstOrDefault(Directory.Exists) ?? UnderHome(".workbuddy"), "CODEBUDDY.md", "workbuddy"),
         new("CodeBuddy", "CodeBuddy", UnderHome(".codebuddy"), "CODEBUDDY.md", "codebuddy"),
         new("Qoder", "Qoder", UnderHome(".qoder"), "AGENTS.md", "qoder"),
-        new("Cursor", "Cursor", UnderHome(".cursor"), "", "cursor"),
+        new("Cursor", "Cursor", UnderHome(".cursor"), "", "cursor","hooks.json",["beforeSubmitPrompt","stop"]),
         new("Trae", "Trae", UnderHome(".trae"), "", "trae"),
         new("TraeCN", "Trae CN", UnderHome(".trae-cn"), "", "trae-cn"),
         new("DeepSeek", "DeepSeek Harness", UnderHome(".dsh"), "", "dsh"),
@@ -46,7 +49,7 @@ internal static class AgentInventory
         new("Kimi", "Kimi Code", UnderHome(".kimi-code"), "", "kimi"),
         new("MiMo", "MiMo Code", UnderHome(".mimo"), "", "mimo"),
         new("Grok", "Grok CLI", UnderHome(".grok"), "", "grok"),
-        new("Droid", "Droid", UnderHome(".factory"), "", "droid"),
+        new("Droid", "Droid", UnderHome(".factory"), "", "droid","settings.json",["UserPromptSubmit","Stop"]),
         new("Pi", "pi", UnderHome(".pi/agent"), "", "pi")
     ];
 

@@ -20,12 +20,16 @@ internal static class JiraSettings
     {
         var username = new TextBox();
         var password = new PasswordBox();
+        var masked = new SavedSecret(password);
+        string savedAccount = "";
+        username.TextChanged += (_,_) => masked.SetSaved(savedAccount.Length>0 && username.Text.Trim()==savedAccount);
         var status = Note("输入 Jira 用户名和密码以关联此设备。");
         try
         {
             var saved = JiraCredentials.Load();
             if (saved is not null)
             {
+                savedAccount = saved.Username;
                 username.Text = saved.Username;
                 status.Text = "凭据已加密保存。修改账号时请重新输入密码。";
             }
@@ -43,6 +47,7 @@ internal static class JiraSettings
         {
             string account = username.Text.Trim();
             string secret = password.Password;
+            if (account.Length > 0 && account == savedAccount && secret.Length == 0) { status.Text = "已保留原密码。"; return; }
             if (account.Length == 0 || secret.Length == 0)
             {
                 status.Text = "请输入 Jira 用户名和密码。";
@@ -51,6 +56,8 @@ internal static class JiraSettings
             try
             {
                 new JiraCredentials(account, secret).Save();
+                savedAccount = account;
+                masked.SetSaved(true);
                 password.Clear();
                 RenderSettlement(settlement, queries);
                 JiraSettlementSettings.NotifyChanged();
@@ -65,7 +72,7 @@ internal static class JiraSettings
         var credentials = new StackPanel { Children =
         {
             SectionHeader("Jira 账号", JiraClient.Site, AccountIcon),
-            Field("用户名", username), Field("密码", password), FormFooter(save, status)
+            Field("用户名", username), Field("密码", new ContentControl { Content = masked, HorizontalContentAlignment = HorizontalAlignment.Stretch }), FormFooter(save, status)
         } };
         return Page(CardPair(Card(credentials), Card(settlement), 720), queries);
     }

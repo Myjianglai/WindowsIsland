@@ -83,10 +83,12 @@ internal static class AgentReminderAudio
         if (!folder.EnumerateFileSystemInfos().Any()) folder.Delete();
     }
 
+    internal static void Stop() => _player?.Stop();
+
     public static void Play(AgentNoticeKind kind, bool preview = false, bool foreground = false)
     {
         var options = AgentReminders.Options.Audio;
-        if (!preview && (!options.Enabled || !AgentReminders.Rule(kind).Sound ||
+        if (!preview && (WorkMode.Active || !options.Enabled || !AgentReminders.Rule(kind).Sound ||
             options.QuietInForeground && foreground || AgentReminders.InQuietHours(options, DateTimeOffset.Now))) return;
         if (!Files.TryGetValue(kind, out string? key)) return;
         try

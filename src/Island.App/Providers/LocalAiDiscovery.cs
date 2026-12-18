@@ -19,7 +19,7 @@ internal static class LocalAiDiscovery
             yield return new(Guid.NewGuid(), QuotaService.Codex, "Codex", "Blue", false, cli);
 
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (File.Exists(QuotaAccountStore.DefaultClaudeStatus) || FindOnPath("claude.exe") is not null
+        if (Directory.Exists(ClaudeModelUsage.Root) || File.Exists(QuotaAccountStore.DefaultClaudeStatus) || FindOnPath("claude.exe") is not null
             || FindOnPath("claude.cmd") is not null || IsRunning("Claude")
             || File.Exists(Path.Combine(local, "AnthropicClaude", "Claude.exe"))
             || File.Exists(Path.Combine(local, "Programs", "Claude", "Claude.exe")))

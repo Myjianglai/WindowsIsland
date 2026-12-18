@@ -36,10 +36,17 @@ public sealed record QuotaBalance(string Currency, decimal Amount, decimal Refer
 {
     public double RemainingPercent => Reference > 0 ? (double)(Math.Clamp(Amount, 0, Reference) / Reference * 100) : 0;
 }
+public sealed record ModelTokens(string Model, DateTimeOffset At, long Input, long Output, long CacheRead, long CacheWrite);
+public sealed record QuotaPoint(long Time, double Value, int Count = 0, long? Input = null, long? Output = null);
 public sealed record QuotaAccountStatus(
     string Service, string Name, string Color, bool Pinned, string Summary, IReadOnlyList<string> Details,
     IReadOnlyList<QuotaMetric>? Metrics = null, IReadOnlyList<string>? RingKeys = null, Guid Id = default,
-    IReadOnlyList<QuotaBalance>? Balances = null);
+    IReadOnlyList<QuotaBalance>? Balances = null)
+{
+    public string? Remaining { get; init; }
+    public IReadOnlyList<ModelTokens>? Tokens { get; init; }
+    public IReadOnlyDictionary<string, QuotaPoint[]>? History { get; init; }
+}
 public sealed record QuotaSnapshot(IReadOnlyList<QuotaAccountStatus> Accounts);
 public sealed record ProcessMetric(string Name, double? Cpu, long MemoryBytes);
 public sealed record SystemMetrics(double? Cpu, uint? Memory, double? Download, double? Upload,

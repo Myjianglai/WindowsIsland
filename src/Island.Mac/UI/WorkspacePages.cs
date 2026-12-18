@@ -167,7 +167,7 @@ internal sealed partial class IslandWindow
         if (!_prefs.TodoEnabled || !_prefs.Pomodoro) return;
         foreach (var item in _todo.Items.Where(item => item.IsTiming))
             if (item.Sessions.Last().Start is var start && now - start >= TimeSpan.FromMinutes(_prefs.PomodoroMinutes) && _pomodoroAlerts.Add((item.Id,start)))
-            { _compactAlert = $"番茄钟 · {item.Title} · 该休息了"; _alertEnd = now.AddSeconds(8); _status.Text = _compactAlert; }
+            { _compactAlert = $"番茄钟 · {item.Title} · 该休息了"; _alertEnd = now.AddSeconds(8); if(!Quiet)_status.Text = _compactAlert; }
     }
 
     private void ShowClipboard(string query = "")

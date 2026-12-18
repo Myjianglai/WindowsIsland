@@ -216,7 +216,8 @@ internal sealed partial class IslandWindow
 
     private void ShowQuota()
     {
-        _body.Children.Clear();PageHeading("AI 额度","复用本机已登录的官方工具查询");
+        _body.Children.Clear();PageHeading("Agent 额度总览","按平台展示独立额度、余额和模型用量");
+        AddQuotaOverview();
         var codex = Text("尚未查询", 15);
         var charts = new StackPanel { Spacing = 6 };
         string Describe(MacQuotaSlot slot)

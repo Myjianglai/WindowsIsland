@@ -90,7 +90,7 @@ internal sealed partial class IslandWindow : Window
     private IslandEvent? _compactMessage;
     private readonly System.Windows.Controls.Primitives.Popup _messageBanner = new() { AllowsTransparency = true };
     private IslandEvent? _messageDemo;
-    public bool HasMessagePreview => _messageDemo is not null || _tabs.CanShowMessages && _tabs.Activity.Latest is not null;
+    public bool HasMessagePreview => _messageDemo is not null || _tabs.CanShowMessages && _tabs.Activity.PreviewMessageCount > 0;
     public bool IsMessageBannerHovered => _messageBanner.Child?.IsMouseOver == true;
     public bool IsAgentNoticeHovered => _surface.IsMouseOver || IsMessageBannerHovered;
     public event Action<bool>? AgentNoticeDismissRequested;
@@ -119,7 +119,7 @@ internal sealed partial class IslandWindow : Window
     {
         if (_state == IslandState.Expanded && _tabs.IsAgentPage) _tabs.Activity.MarkAgentRemindersSeen();
         _tabs.Activity.Poll(publish, restoring, _state == IslandState.Compact && _activeAgent is not null,
-            canShowApprovals: IsVisible && !IsAvoided && _tabs.CanShowAgent);
+            canShowApprovals: !WorkMode.Active && IsVisible && !IsAvoided && _tabs.CanShowAgent);
         var running = _tabs.Activity.CompactRunning;
         (string Title, string Source, string State, int Count)? next = ActivityPanel.Options.Compact && running.Length > 0
             ? (running[0].Title, running[0].Source, running[0].State, running.Length) : null;
@@ -136,6 +136,7 @@ internal sealed partial class IslandWindow : Window
         _tabs.ExpireShelf();
         var now = DateTimeOffset.Now;
         _tabs.TickHome(now);
+        Reimbursement.Tick();
         _tabs.PollCalendar(now.LocalDateTime, publish);
         if (ActivityPanel.Options.Todo) _tabs.CheckTodoReminders(now, publish);
         UpdateTodoPreview(now);
@@ -760,17 +761,27 @@ internal sealed partial class IslandWindow : Window
     private StackPanel? CompactContent()
     {
         _compactLyrics = null;
+        _displayedSession = null;
         _compactMetrics = null;
         _compactClock = null;
         _compactCover = null;
         _rhythm = [];
         if (_tucked) return null;
-        if (_peek && PreviewContent() is { } preview) return preview;
+        if (!WorkMode.Active && _peek && PreviewContent() is { } preview) return preview;
         if (_preferences.Minimal || IsAvoided || _maximizedStrip || _preferences.Shape == IslandShape.Indicator)
         {
             return null;
         }
         var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (WorkMode.Active)
+        {
+            var label = ExpandedTabs.Label(WorkMode.Label, 12, IslandTheme.Accent);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Margin = new Thickness(6, 0, 6, 0);
+            content.Children.Add(label);
+            return content;
+        }
+        Reimbursement.Compact(content);
         var settlement = _preferences.CompactJiraSettlement == true ? BuildSettlementPreview() : BuildCustomHoursPreview();
         if (ActivityPanel.Options.Reminder == MessageReminder.Compact && (_messageDemo ?? _tabs.Activity.CompactMessage) is { } message)
         {
@@ -781,6 +792,7 @@ internal sealed partial class IslandWindow : Window
         }
         if (_activeAgent is { } agent)
         {
+            _displayedSession = _tabs.Activity.CompactRunning.FirstOrDefault();
             AddCompactSummary(content, agent.Source, agent.Title, agent.Count, IslandTheme.Accent,
                 agent.State == "待确认");
             if (settlement is not null) content.Children.Add(settlement);
@@ -798,9 +810,8 @@ internal sealed partial class IslandWindow : Window
             }
             return panel;
         }
-        if (_preferences.CompactQuotas)
-            foreach (var account in _pinned)
-                Target(NotchItem.Quotas).Children.Add(QuotaDisplay.Badge(account, _preferences));
+        if (_preferences.CompactQuotas && _pinned.Length > 0)
+            Target(NotchItem.Quotas).Children.Add(QuotaDisplay.CompactAccounts(_pinned, _preferences));
         if (ShowsMusic)
         {
             if (_preferences.ShowMusicCover || _preferences.CompactMusic == MusicPreview.Cover)
@@ -1261,6 +1272,9 @@ internal sealed partial class IslandWindow : Window
         return text;
     }
 
+    private AgentActivity? _displayedSession;
+    private AgentActivity? _pressedSession;
+
     private void BeginDrag(object sender, MouseButtonEventArgs e)
     {
         bool onGrip = false;
@@ -1276,6 +1290,7 @@ internal sealed partial class IslandWindow : Window
         if (!onGrip && _state != IslandState.Compact) return;
         if (GetWindowRect(_handle, out var rect) && _surface.CaptureMouse())
         {
+            _pressedSession = _state == IslandState.Compact ? _displayedSession : null;
             _dragAllowed = onGrip;
             _dragStart = Forms.Cursor.Position;
             _windowStart = new System.Drawing.Point(rect.Left, rect.Top);
@@ -1300,7 +1315,7 @@ internal sealed partial class IslandWindow : Window
         }
     }
 
-    private void EndDrag(object sender, MouseButtonEventArgs e)
+    private async void EndDrag(object sender, MouseButtonEventArgs e)
     {
         if (_surface.IsMouseCaptured)
         {
@@ -1326,6 +1341,8 @@ internal sealed partial class IslandWindow : Window
             }
             else
             {
+                if (_pressedSession is { State: "运行中" } session && _state == IslandState.Compact &&
+                    await ActivityPanel.OpenSession(session)) return;
                 IslandClicked?.Invoke();
             }
         }

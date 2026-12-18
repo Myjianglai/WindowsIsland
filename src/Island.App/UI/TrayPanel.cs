@@ -143,6 +143,7 @@ internal sealed class TrayPanel : Window
                 new TextBlock { Text = name, Foreground = Foreground, VerticalAlignment = VerticalAlignment.Center } } };
             content.Children.Add(row);
         }
+        Toggle(WorkMode.Registered ? "手动工作模式    Ctrl + Alt + M" : "手动工作模式", WorkMode.Manual, _ => WorkMode.Toggle());
         Toggle("全屏应用勿扰", fullscreen, toggleFullscreen);
         Toggle("记录剪贴板", clipboard, toggleClipboard);
         Toggle("开机自启", startup, toggleStartup);

@@ -20,6 +20,8 @@ internal sealed class SettingsWindow : Window
     public Action? ShowUpdateSettings { get; private set; }
     public Action? DownloadUpdate { get; private set; }
     public Action? ShowMessageSettings { get; private set; }
+    public Action? AddQuotaAccount { get; private set; }
+    internal Action<Reimbursement.Target>? ShowClaimSettings { get; private set; }
     public Action? ShowCalendarSettings { get; private set; }
     public event Action? ExitRequested;
     public event Action? OpenJiraCreateRequested;
@@ -289,6 +291,7 @@ internal sealed class SettingsWindow : Window
             keywords: "首页");
         Category("基础", "settings-2");
         var basics = AddPage("常规", "sliders-horizontal", startupPage, keywords: "启动 开机 退出 GitHub 公开反馈入口");
+        AddPage("本地存储", "database", new ScrollViewer { Content = new StorageSettings(), VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, keywords: "保存位置 数据目录 清理 缓存 凭证 迁移");
         var appearance = AddPage("主题与配色", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角 材质 玻璃 闲置 预设");
         AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置 Jira 工时 三段式");
         AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
@@ -300,7 +303,7 @@ internal sealed class SettingsWindow : Window
         var todo = AddPage("待办", "list-todo", ActivityPanel.Settings("待办"), keywords: "日历 笔记 番茄钟 提醒");
         var calendar = AddPage("日历", "calendar-days", CalendarSettings.Build(), keywords: "日程 订阅 ICS 会前提醒 农历");
         ShowCalendarSettings = () => calendar.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var messages = AddPage("消息", "message-circle", ActivityPanel.MessageSettings(), keywords: "QQ 微信 企业微信 邮箱 IMAP 通知 飞书 钉钉 TIM Telegram Discord WhatsApp");
+        var messages = AddPage("消息", "message-circle", ActivityPanel.MessageSettings(), keywords: "工作模式 会议 勿扰 快捷键 QQ 微信 企业微信 邮箱 IMAP 通知 飞书 钉钉 TIM Telegram Discord WhatsApp");
         ShowMessageSettings = () => messages.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var clipboard = AddPage("剪贴板与文件", "clipboard-list", ClipboardSettings.Build(store, applySources), keywords: "文件中转 图片 快捷键");
         var batteries = AddPage("显示与设备", "battery-charging", new ScrollViewer
@@ -309,11 +312,32 @@ internal sealed class SettingsWindow : Window
         });
         general.OpenBatterySettings += () => batteries.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Category("AI Agent", "bot");
+        var claims = AddPage("AI 报销", "file-plus", Reimbursement.SettingsPage(out var selectClaimTab), keywords: "发票 OCR 检测 安装 邮箱 报销");
+        ShowClaimSettings = target =>
+        {
+            claims.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            selectClaimTab(target);
+        };
         var agent = AddPage("AI 会话", "bot", ActivityPanel.AgentSettings(), keywords: "Codex Claude Orca 审批 钩子 权限 提示音");
         AddPage("AI 提醒", "bell", AgentReminderSettingsView.Build(notice => AgentReminderPreviewRequested?.Invoke(notice)),
             keywords: "通知 声音 审批 额度");
-        var quota = AddPage("AI 额度", "gauge", new QuotaSettingsPanel(quotaAccounts, refreshQuotas, metricsFor, general.QuotaAppearance),
-            keywords: "配额 用量 账户 DeepSeek WorkBuddy");
+        var accountsPanel = new QuotaSettingsPanel(quotaAccounts, refreshQuotas, metricsFor, general.QuotaAppearance);
+        var quotaBody = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+        Border? sections = null;
+        void NewAccount()
+        {
+            SettingsRows.SelectChoice(sections!, 1);
+            Dispatcher.BeginInvoke(new Action(accountsPanel.BeginAdd));
+        }
+        var overviewPanel = new ScrollViewer { Content = new QuotaDashboard(refreshQuotas, NewAccount),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        quotaBody.Content = overviewPanel;
+        sections = SettingsRows.Choices(0, i => quotaBody.Content = i == 0 ? overviewPanel : accountsPanel, "额度总览", "账号与显示");
+        sections.Margin = new Thickness(0,0,0,16);
+        DockPanel.SetDock(sections,Dock.Top);
+        var quota = AddPage("AI 额度", "gauge", new DockPanel { Children = { sections, quotaBody } },
+            keywords: "配额 用量 账户 " + string.Join(" ", QuotaBrand.All.Select(b => b.Title)));
+        AddQuotaAccount = () => { quota.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); NewAccount(); };
         var jiraIcon = PanelIcons.Jira("SettingsInk");
         jiraIcon.Margin = new Thickness(0, 0, 7, 0);
         Category("Jira", "", jiraIcon);

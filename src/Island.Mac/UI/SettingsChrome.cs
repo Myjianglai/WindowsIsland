@@ -16,6 +16,7 @@ internal sealed partial class IslandWindow
         new("", "概览", "首页 功能 差异 支持", "首页"),
         new("基础", "常规", "开机 启动 退出", "系统"),
         new("基础", "主题与配色", "主题 配色 深色 浅色 奶油 透明度 材质 强调色", "音乐"),
+        new("基础", "本地存储", "配置 迁移 清理 凭证", "设备"),
         new("基础", "收起样式", "刘海 胶囊 指示条 停靠 缩放 显示内容 时间 音乐预览 歌词 封面 律动条 尺寸与位置 宽度 高度 OLED 极简模式 Jira 配额环 电量 系统监控 待办提醒", "设备"),
         new("基础", "展开外观", "功能页 标签 顺序 工具 右键 滚轮", "首页"),
         new("基础", "显示器与时钟", "时间 24 歌词 屏幕", "系统"),
@@ -26,6 +27,7 @@ internal sealed partial class IslandWindow
         new("功能", "消息", "微信 企业微信 QQ 邮箱 IMAP 飞书 钉钉 Telegram Discord WhatsApp Dock", "消息"),
         new("功能", "剪贴板与文件", "历史 固定 中转 收藏 快捷键 粘贴 图片 文件", "剪贴板"),
         new("功能", "显示与设备", "电池 电量 蓝牙 阈值 罗技 手柄 HID++", "设备"),
+        new("AI Agent", "AI 报销", "发票 付款凭证 邮箱 扫描 存储", "AI 会话"),
         new("AI Agent", "AI 会话", "Codex Claude Agent 钩子 模型", "AI 会话"),
         new("AI Agent", "AI 提醒", "完成 等待 审批 声音", "消息"),
         new("AI Agent", "AI 额度", "配额 账户 DeepSeek WorkBuddy", "AI 额度"),
@@ -171,7 +173,7 @@ internal sealed partial class IslandWindow
         SettingsSection("已接入功能");
         AddSettingsNote("已支持：待办与工时、日历订阅、Jira 基础查询/建单/月工时、文本剪贴板、音乐控制、系统统计和设备报告。选择左侧对应设置查看。 ");
         SettingsSection("与 Windows 的功能差异");
-        foreach(var (name,detail)in new[]{("AI 会话 / 额度","19 类工具检测，Codex/Claude/Qwen 钩子、WorkBuddy 会话与审批提醒；支持多个 Codex / Claude 配置，支持额度环与后台提醒"),("消息","客户端启动、Dock 角标提醒和 IMAP"),("剪贴板 / 文件","文本、图片、文件及 HTML/RTF 历史和快捷键"),("Jira","建单字段、需求关联和高级筛选已接入"),("窗口 / 设备","基础停靠和系统报告；支持显示器选择与低电量提醒"),("版本与更新","检查 GitLab、下载并校验 ZIP；解压后手动替换应用")})
+        foreach(var (name,detail)in new[]{("AI 会话 / 额度","22 类工具检测，8 种会话钩子、WorkBuddy 会话与审批提醒；支持多个 Codex / Claude 配置，支持额度环与后台提醒"),("消息","客户端启动、Dock 角标提醒和 IMAP"),("剪贴板 / 文件","文本、图片、文件及 HTML/RTF 历史和快捷键"),("Jira","建单字段、需求关联和高级筛选已接入"),("窗口 / 设备","基础停靠和系统报告；支持显示器选择与低电量提醒"),("版本与更新","检查 GitLab、下载并校验 ZIP；解压后手动替换应用")})
             AddSettingsRow(name,Muted(detail,11));
     }
     private void RenderSourceSettings()

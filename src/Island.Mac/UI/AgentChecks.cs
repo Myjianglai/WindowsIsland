@@ -11,6 +11,22 @@ internal sealed partial class IslandWindow
 {
     private async Task CheckAgentParity(string directory)
     {
+        OpenSettings("AI 报销");
+        foreach(var section in new[]{"邮箱与提醒","报销平台","环境检测"})
+        {
+            _claimSection=section;RenderSettings("AI 报销");_settingsWindow!.UpdateLayout();
+            if(_settingsBody.Children.Count<3)throw new Exception("报销设置缺失");
+        }
+        var data=Island.App.UI.Reimbursement.D;
+        var month=Island.App.UI.Reimbursement.Key(DateTime.Today);
+        data.Agents.Add(new(){Agent="DeepSeek"});
+        data.Files.Add(new(){Agent="DeepSeek",Month=month,File="demo.pdf",Kind="发票",Amount=70,Description="测试服务费"});
+        data.Files.Add(new(){Agent="DeepSeek",Month=month,File="demo.png",Kind="付款凭证",Amount=12,Description="测试付款"});
+        _expandedClaim="DeepSeek";OpenClaims();_claimWindow!.UpdateLayout();
+        var mail=Island.App.UI.Reimbursement.Describe(month,data.Files);
+        if(!mail.Body.Contains("82.00")||mail.Names.Length!=2||!mail.Names[1].EndsWith(".jpg"))throw new Exception("报销预览异常");
+        _claimWindow.Close();data.Files.Clear();data.Agents.Clear();
+        Console.WriteLine("PASS Mac claim settings, mixed attachments and mail preview");
         OpenSettings("AI 会话");
         foreach(var tab in new[]{"钩子与代理","连接与扩展","审批","显示与提醒"})
         {

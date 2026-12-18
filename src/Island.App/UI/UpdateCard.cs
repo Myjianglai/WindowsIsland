@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -12,6 +13,7 @@ namespace Island.App.UI;
 
 internal sealed class UpdateCard : Window
 {
+    private readonly DockPanel _header = new() { Margin = new Thickness(0,0,0,18) };
     private readonly StackPanel _body = new();
     private readonly Grid _actions = new() { Margin = new Thickness(0, 20, 0, 0) };
     private readonly TextBlock _amount = Label("", 13, Muted);
@@ -37,13 +39,13 @@ internal sealed class UpdateCard : Window
         FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
         UseLayoutRounding = true;
         WindowStartupLocation = anchor is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.Manual;
-        var head = new DockPanel { Margin = new Thickness(0,0,0,18) };
+        var head = _header;
         var glyph = new Path { Data = Geometry.Parse(icon), Stroke = Accent, StrokeThickness = 2,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             StrokeLineJoin = PenLineJoin.Round, Stretch = Stretch.Uniform, Width = 23, Height = 23,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         head.Children.Add(new Border { Width = 46, Height = 46, CornerRadius = new CornerRadius(15),
-            Background = Selection, Child = glyph, Margin = new Thickness(0,0,14,0) });
+            Child = new Grid { Children = { new Border { CornerRadius = new CornerRadius(15), Background = Accent, Opacity = .13 }, glyph } }, Margin = new Thickness(0,0,14,0) });
         head.Children.Add(new StackPanel { Children = { Label(title,19,Ink,true), Label(subtitle,12,Muted) } });
         Content = new Border { Background = SettingsRows.Canvas, BorderBrush = Rule, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(20), Padding = new Thickness(22,21,22,20),
@@ -93,9 +95,14 @@ internal sealed class UpdateCard : Window
         button.MouseEnter += (_,_) => button.Opacity = .78;
         button.MouseLeave += (_,_) => button.Opacity = 1;
         button.Click += (_,_) => action();
+        if (quiet)
+        {
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.MinWidth = 84;
+        }
         if (_actions.Children.Count > 0) button.Margin = new Thickness(8,0,0,0);
         Grid.SetColumn(button,_actions.ColumnDefinitions.Count);
-        _actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(primary ? 1.25 : 1,GridUnitType.Star) });
+        _actions.ColumnDefinitions.Add(new ColumnDefinition { Width = Width > 450 && !quiet ? new GridLength(primary ? 136 : 112) : new GridLength(primary ? 1.25 : 1,GridUnitType.Star) });
         _actions.Children.Add(button);
     }
 
@@ -104,23 +111,49 @@ internal sealed class UpdateCard : Window
     internal static UpdateCard Offer(Window? host, Version current, Version target, string source, double size,
         string notes, Action download, Action<bool> decide)
     {
-        var card = new UpdateCard("发现新版本",$"v{current}   →   v{target}     ·     {source}     ·     {size:0.0} MB",
-            "M12,21 V4 M5,11 L12,4 19,11 M4,21 H20",size,host);
+        var card = new UpdateCard("有新版本可用",$"当前 v{current}   ·   {source}   ·   {size:0.0} MB",
+            "M10,2 Q11,10 19,11 Q11,12 10,20 Q9,12 1,11 Q9,10 10,2 Z M19,1 V7 M16,4 H22",size,host)
+            { Width = 496 };
+        var version = new Grid { VerticalAlignment = VerticalAlignment.Center, Children =
+        {
+            new Border { CornerRadius = new CornerRadius(9), Background = Accent, Opacity = .12 },
+            new Border { Padding = new Thickness(12,4,12,4), Child = Label($"v{target}",14,Accent,true) }
+        }};
+        DockPanel.SetDock(version,Dock.Right);
+        card._header.Children.Insert(1,version);
+
         var list = new StackPanel();
         var lines = notes.Split('\n',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(x => !x.StartsWith('#') && !x.StartsWith("SHA",StringComparison.OrdinalIgnoreCase)
                 && !x.StartsWith("下载 Island.exe") && !x.StartsWith("[Island.exe]"))
-            .Select(x => x.TrimStart('-', '*', ' ').Replace("**","").Trim()).Where(x => x.Length > 0).Take(20);
+            .Select(x => x.TrimStart('-', '*', ' ').Replace("**","").Trim()).Where(x => x.Length > 0);
         foreach (var line in lines)
         {
-            var row = new DockPanel { Margin = new Thickness(0,4,0,4) };
-            row.Children.Add(new Ellipse { Fill = Accent, Width = 5, Height = 5, Margin = new Thickness(0,8,10,0), VerticalAlignment = VerticalAlignment.Top });
-            row.Children.Add(Label(line,13,Ink));
+            if (line.StartsWith("升级后") || line.StartsWith("更新后"))
+            {
+                var info = new DockPanel();
+                info.Children.Add(new Path { Data = Geometry.Parse("M8,1 A7,7 0 1 0 8,15 A7,7 0 1 0 8,1 M8,7 V12 M8,4 V5"),
+                    Stroke = Muted, StrokeThickness = 1.4, Width = 17, Height = 17, Margin = new Thickness(0,2,9,0),
+                    VerticalAlignment = VerticalAlignment.Top });
+                info.Children.Add(Label(line,13,Muted));
+                list.Children.Add(new Border { Background = Surface, CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12,10,12,10), Margin = new Thickness(0,9,0,0), Child = info });
+                continue;
+            }
+            var row = new DockPanel { Margin = new Thickness(1,5,5,5) };
+            row.Children.Add(new Ellipse { Fill = Accent, Width = 5, Height = 5, Margin = new Thickness(1,9,12,0), VerticalAlignment = VerticalAlignment.Top });
+            row.Children.Add(Label(line,14,Ink));
             list.Children.Add(row);
         }
-        if (list.Children.Count == 0) list.Children.Add(Label($"可从 {source} 下载 Windows v{target}，下载完成后由你确认安装。",13,Ink));
-        card._body.Children.Add(new Border { CornerRadius = new CornerRadius(12), Background = Surface, Padding = new Thickness(15,10,12,10),
-            Child = new ScrollViewer { MaxHeight = 165, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list } });
+        if (list.Children.Count == 0) list.Children.Add(Label($"可从 {source} 下载 Windows v{target}，下载完成后由你确认安装。",14,Ink));
+        var scroll = new ScrollViewer { MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 210,110,360),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = list };
+        RegisterTheme(scroll.Resources);
+        var chrome = new ResourceDictionary { Source = new Uri("/Island;component/UI/SettingsChrome.xaml", UriKind.Relative) };
+        scroll.Resources[typeof(ScrollBar)] = chrome[typeof(ScrollBar)];
+        card._body.Children.Add(new Border { Height = 1, Background = Rule, Margin = new Thickness(0,0,0,10) });
+        card._body.Children.Add(scroll);
         card.ActionButton("跳过此版本",()=>decide(true),quiet:true);
         card.ActionButton("稍后提醒",()=>decide(false));
         card.ActionButton("立即更新",download,true);

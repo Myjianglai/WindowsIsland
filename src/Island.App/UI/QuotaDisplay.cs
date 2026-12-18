@@ -33,6 +33,90 @@ internal static class QuotaDisplay
         }
     }
 
+    internal static string ModelBrand(string model)
+    {
+        if (model.Contains("deepseek")) return "DeepSeek";
+        if (model.Contains("gpt") || model.Contains("openai")) return "ChatGPT";
+        return QuotaBrand.All.FirstOrDefault(b => model.Contains(b.Id,StringComparison.OrdinalIgnoreCase))?.Id ?? "Custom";
+    }
+    internal static string TokenCount(long count) => count >= 1000000 ? $"{count / 1000000d:0.##}M" :
+        count >= 1000 ? $"{count / 1000d:0.#}K" : count.ToString();
+
+    internal static string RemainingText(QuotaAccountStatus account, bool multiple)
+    {
+        if (account.Balances is { Count: > 0 } balances)
+            return string.Join(" · ", balances.Select(b => b.Currency switch
+            {
+                "CNY" => $"¥{b.Amount:0.00####}",
+                "USD" => $"＄{b.Amount:0.00####}",
+                _ => $"{b.Amount:0.00####} {b.Currency}"
+            }));
+        if (account.Remaining is { Length: > 0 } amount) return amount;
+        var values = RingsFor(account, multiple ? 3 : 1).Where(m => m?.Used != null)
+            .Select(m => $"{Value(m!.Used, true):0.#}%").ToArray();
+        if (values.Length > 0) return string.Join(" / ", values);
+        return "—";
+    }
+
+    internal static FrameworkElement CompactAccounts(IReadOnlyList<QuotaAccountStatus> accounts, IslandPreferences settings)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        bool stacked = settings.CompactHeight >= 32 && (accounts.Count >= 3 || !settings.AutoCompactWidth);
+        foreach (var account in accounts)
+        {
+            if (row.Children.Count > 0)
+            {
+                var divider = new Border { Width = 1, Height = 17, Margin = new Thickness(5,0,5,0), VerticalAlignment = VerticalAlignment.Center };
+                divider.SetResourceReference(Border.BackgroundProperty, IslandTheme.Edge);
+                row.Children.Add(divider);
+            }
+            var icon = QuotaBrand.Icon(account.Service, stacked ? 23 : 19);
+            icon.Margin = new Thickness(0,0,5,0);
+            string caption = string.IsNullOrWhiteSpace(account.Name) ? account.Service : account.Name;
+            var model = account.Tokens?.FirstOrDefault()?.Model;
+            bool showTokens = model != null;
+            if (showTokens && account.Service == "Claude")
+            {
+                var brand = ModelBrand(model!);
+                if (brand != "Claude") caption = (caption == "Claude Code" ? "Claude" : caption) + " · " + (brand == "Custom" ? model : brand);
+            }
+            var name = ExpandedTabs.Label(caption, stacked ? 10.5 : 12, stacked ? IslandTheme.Muted : IslandTheme.Ink);
+            name.MaxWidth = showTokens ? 144 : accounts.Count > 1 ? 86 : 128;
+            name.VerticalAlignment = VerticalAlignment.Center;
+            var amount = RemainingText(account, settings.MultipleRings);
+            string? tokenHint = null;
+            if (showTokens)
+            {
+                bool deepSeek = account.Service == "DeepSeek";
+                long total = account.Tokens!.Where(t => (deepSeek || t.Model == model) && t.At >= DateTimeOffset.UtcNow.AddDays(-7)).Sum(t => t.Input + t.Output);
+                tokenHint = $"{(deepSeek ? "Claude Code 调用 DeepSeek" : model)} · 近 7 天 {total:N0} Token（不含缓存）";
+                amount = (amount == "—" ? "" : amount + " · ") + TokenCount(total) + " Token";
+            }
+            var value = ExpandedTabs.Label(amount, stacked ? 12 : 13,
+                amount == "—" ? IslandTheme.Muted : IslandTheme.Account(account.Color));
+            value.FontWeight = FontWeights.SemiBold;
+            value.VerticalAlignment = VerticalAlignment.Center;
+            value.Margin = new Thickness(stacked ? 0 : 5,0,0,0);
+            var info = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center, Children = { name, value } };
+            var details = new List<string> { account.Service == caption ? caption : $"{account.Service} · {caption}",
+                tokenHint ?? (amount == "—" ? "暂无可用余额" : "剩余 " + amount) };
+            foreach (var metric in account.Metrics ?? [])
+            {
+                var reset = metric.Reset == null ? "" : " · " + ResetDate(metric.Reset, settings.Use24HourClock);
+                details.Add($"{metric.Label} · {Describe(Value(metric.Used, true), true)}{reset}");
+            }
+            details.AddRange(account.Details);
+            var group = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+                Background = Brushes.Transparent, Margin = new Thickness(4,0,4,0), ToolTip = string.Join("\n",details),
+                Children = { icon, info } };
+            System.Windows.Automation.AutomationProperties.SetName(group, details[0] + "，" + details[1]);
+            row.Children.Add(group);
+        }
+        return row;
+    }
+
+
     public static FrameworkElement Badge(QuotaAccountStatus account, IslandPreferences settings)
     {
         var rings = RingsFor(account, settings.MultipleRings ? 3 : 1).ToArray();

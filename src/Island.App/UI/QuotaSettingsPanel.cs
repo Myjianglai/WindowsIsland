@@ -18,6 +18,7 @@ using Island.App.Persistence;
 
 internal sealed class QuotaSettingsPanel : ScrollViewer
 {
+    internal Action BeginAdd { get; private set; } = null!;
     private sealed record RingChoice(string Key, string Label);
 
     public QuotaSettingsPanel(QuotaAccountStore store, Action refresh, Func<Guid, IReadOnlyList<QuotaMetric>> metricsFor,
@@ -26,12 +27,54 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         var panel = new StackPanel();
         panel.Children.Add(appearance);
+        var models = new CheckBox { IsChecked = ClaudeModelUsage.Enabled };
+        panel.Children.Add(SettingsRows.Row("自动识别 Claude Code 实际使用的模型",models));
+        models.Click += (_,_) =>
+        {
+            try { ClaudeModelUsage.Enabled = models.IsChecked == true; refresh(); }
+            catch (Exception) { models.IsChecked = ClaudeModelUsage.Enabled; MessageBox.Show("无法保存模型识别设置。","AI 额度"); }
+        };
+        panel.Children.Add(Label("按本机近 30 天的 Claude Code 会话统计，按模型和消息 ID 去重。多账号共用本机记录，仅在首个同类账号展示。"));
         SettingsRows.Section(panel, "应用与账号");
         var accountList = new ComboBox();
         var accountRows = new StackPanel();
         var editor = new StackPanel { Visibility = Visibility.Collapsed };
         var add = new Button { Content = "＋ 添加账号", Padding = new Thickness(10, 4, 10, 4) };
-        var services = new ComboBox { ItemsSource = Enum.GetValues<QuotaService>() };
+        var services = new ComboBox { ItemsSource = QuotaBrand.All, MaxDropDownHeight = 335 };
+        services.ItemTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
+<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <StackPanel Orientation="Horizontal">
+    <Border Width="23" Height="23" Background="#F3F5FA" CornerRadius="5" Padding="3" Margin="0,0,8,0">
+      <Image Source="{Binding Logo}"/>
+    </Border>
+    <TextBlock Text="{Binding Title}" VerticalAlignment="Center"/>
+  </StackPanel>
+</DataTemplate>
+""");
+        var used = new TextBox { MaxLength = 16 };
+        var limit = new TextBox { MaxLength = 16 };
+        var unit = new TextBox { MaxLength = 12 };
+        var jsonPath = new TextBox { IsReadOnly = true, VerticalContentAlignment = VerticalAlignment.Center };
+        var custom = new StackPanel();
+        var choose = new Button { Content = "选择文件", Margin = new Thickness(6, 0, 0, 0) };
+        var clear = new Button { Content = "清除", Margin = new Thickness(6, 0, 0, 0) };
+        choose.Click += (_, _) =>
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog { Filter = "用量文件 (*.json)|*.json" };
+            if (picker.ShowDialog() == true) jsonPath.Text = picker.FileName;
+        };
+        clear.Click += (_, _) => jsonPath.Clear();
+        jsonPath.TextChanged += (_, _) =>
+        {
+            used.IsEnabled = limit.IsEnabled = unit.IsEnabled = jsonPath.Text.Length == 0;
+            jsonPath.ToolTip = jsonPath.Text;
+        };
+        DockPanel.SetDock(clear, Dock.Right);
+        DockPanel.SetDock(choose, Dock.Right);
+        custom.Children.Add(SettingsRows.Row("用量文件（可选）", new DockPanel { Children = { clear, choose, jsonPath } }));
+        custom.Children.Add(SettingsRows.Row("已使用", used));
+        custom.Children.Add(SettingsRows.Row("额度上限", limit));
+        custom.Children.Add(SettingsRows.Row("单位", unit));
         var name = new TextBox { MaxLength = 36 };
         var colors = new[] { "蓝色", "橙色", "绿色", "紫色" };
         var colorIds = new[] { "Blue", "Orange", "Green", "Purple" };
@@ -43,6 +86,7 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         var profilePath = new TextBox();
         var profileLabel = Label("Codex 配置目录（可选，多个登录配置用不同目录）");
         var password = new PasswordBox();
+        var keyField = new SavedSecret(password) { MinWidth = 165, MaxWidth = 280 };
         var passwordLabel = Label("DeepSeek API Key（编辑时留空保留）");
         var credits = new TextBox();
         var creditsLabel = Label("WorkBuddy 剩余积分（手动录入，可留空）");
@@ -77,7 +121,7 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         void RefreshList(int selected)
         {
             accountList.ItemsSource = new[] { "新建账号" }.Concat(
-                accounts.Select(account => $"{account.Service} · {account.Name}")).ToArray();
+                accounts.Select(account => $"{account.Brand} · {account.Name}")).ToArray();
             accountList.SelectedIndex = selected;
             accountRows.Children.Clear();
             accountRows.Children.Add(new Border
@@ -125,18 +169,19 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
                 {
                     BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0, 0, 0, 1),
                     Padding = new Thickness(0, 10, 0, 10),
-                    Child = Columns(Cell(account.Service.ToString()), Cell(account.Name), swatch, pin, details)
+                    Child = Columns(new DockPanel { Children = { QuotaBrand.Icon(account.Brand, 26), Cell(account.Brand == "Custom" ? "自定义" : account.Brand) } }, Cell(account.Name), swatch, pin, details)
                 });
             }
         }
 
         void SetFields()
         {
-            var service = services.SelectedItem is QuotaService choice ? choice : QuotaService.Codex;
+            var service = (services.SelectedItem as QuotaBrand)?.Service ?? QuotaService.Codex;
+            custom.Visibility = Show(service == QuotaService.Custom);
             localLabel.Text = service == QuotaService.Claude ? "Claude Code 状态文件（留空使用默认位置）" : "Codex CLI 原生 exe 路径（可留空自动识别）";
             localLabel.Visibility = localPath.Visibility = Show(service is QuotaService.Codex or QuotaService.Claude);
             profileLabel.Visibility = profilePath.Visibility = Show(service == QuotaService.Codex);
-            passwordLabel.Visibility = password.Visibility = Show(service == QuotaService.DeepSeek);
+            passwordLabel.Visibility = keyField.Visibility = Show(service == QuotaService.DeepSeek);
             creditsLabel.Visibility = credits.Visibility = Show(service == QuotaService.WorkBuddy);
             rings.Visibility = Show(service is QuotaService.Claude or QuotaService.Codex);
             var index = accountList.SelectedIndex - 1;
@@ -157,10 +202,11 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
             }
             note.Text = service switch
             {
-                QuotaService.Claude => "只读取官方状态栏导出的额度字段。配置方法见 README。",
+                QuotaService.Claude => "订阅额度来自 Claude Code 状态文件。开启模型识别后可同时查看本地 Token 用量。",
                 QuotaService.DeepSeek => "直连 DeepSeek 官方余额接口，密钥用 Windows DPAPI 保存。",
                 QuotaService.WorkBuddy => "从本机会话记录统计已用积分。剩余积分可另行手动记录。",
                 QuotaService.Cursor => "使用官方 CLI 检查登录状态，个人额度在 Cursor 官网可查看。",
+                QuotaService.Custom => "手动填写用量，或选择自动更新的本地 JSON。文件示例  {\"used\":30,\"total\":100,\"unit\":\"次\"}，可加 reset 字段（ISO 8601）。",
                 _ => "通过本机的 Codex App Server 查询额度，使用客户端现有登录。"
             };
         }
@@ -169,25 +215,49 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         {
             int index = accountList.SelectedIndex - 1;
             var existing = index >= 0 && index < accounts.Count ? accounts[index] : null;
-            services.SelectedItem = existing?.Service ?? QuotaService.Codex;
+            services.SelectedItem = QuotaBrand.All.FirstOrDefault(x => x.Id == (existing?.Brand ?? "Codex")) ?? QuotaBrand.All.Last();
+            jsonPath.Text = existing?.Service == QuotaService.Custom ? existing.LocalPath : "";
+            used.Text = existing?.Consumed?.ToString() ?? "";
+            limit.Text = existing?.Limit?.ToString() ?? "";
+            unit.Text = existing?.Unit ?? "次";
             services.IsEnabled = existing is null;
-            name.Text = existing?.Name ?? "";
+            name.Text = existing?.Name ?? "Codex";
             palette.SelectedIndex = Math.Max(0, Array.IndexOf(colorIds, existing?.Color));
             pinned.IsChecked = existing?.Pinned ?? false;
             localPath.Text = existing?.LocalPath ?? "";
             profilePath.Text = existing?.ProfilePath ?? "";
+            keyField.SetSaved(!string.IsNullOrWhiteSpace(existing?.ApiKey));
             password.Clear();
             credits.Text = existing?.ManualCredits?.ToString("G", CultureInfo.CurrentCulture) ?? "";
             delete.IsEnabled = existing is not null && save.IsEnabled;
             SetFields();
         };
-        services.SelectionChanged += (_, _) => SetFields();
+        services.SelectionChanged += (_, args) =>
+        {
+            SetFields();
+            if (accountList.SelectedIndex == 0 && services.SelectedItem is QuotaBrand choice &&
+                (name.Text == "" || name.Text == (args.RemovedItems.OfType<QuotaBrand>().FirstOrDefault()?.Title ?? "")))
+                name.Text = choice.Id == "Custom" ? "" : choice.Title;
+        };
         save.Click += (_, _) =>
         {
-            if (services.SelectedItem is not QuotaService service || string.IsNullOrWhiteSpace(name.Text))
+            if (services.SelectedItem is not QuotaBrand selected || string.IsNullOrWhiteSpace(name.Text))
             {
                 status.Text = "请填写账号名称。";
                 return;
+            }
+            var service = selected.Service;
+            decimal? consumed = null, total = null;
+            if (service == QuotaService.Custom && jsonPath.Text == "")
+            {
+                if (!decimal.TryParse(used.Text, out var value) || value < 0 || !decimal.TryParse(limit.Text, out var max) || max <= 0)
+                {
+                    status.Text = "请填写非负用量和大于零的额度上限，或选择用量文件。";
+                    status.BringIntoView();
+                    return;
+                }
+                consumed = value;
+                total = max;
             }
             int index = accountList.SelectedIndex - 1;
             var existing = index >= 0 ? accounts[index] : null;
@@ -224,10 +294,11 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
                 ? (string.IsNullOrWhiteSpace(password.Password) ? existing?.ApiKey ?? "" : password.Password.Trim()) : "";
             var next = new QuotaAccount(existing?.Id ?? Guid.NewGuid(), service, name.Text.Trim(),
                 colorIds[Math.Max(0, palette.SelectedIndex)], pinned.IsChecked == true,
-                service is QuotaService.Codex or QuotaService.Claude ? location : "",
+                service is QuotaService.Codex or QuotaService.Claude ? location : service == QuotaService.Custom ? jsonPath.Text : "",
                 service == QuotaService.Codex ? profile : "", key, manual,
                 service is QuotaService.Claude or QuotaService.Codex
-                    ? ringBoxes.Select(box => (box.SelectedItem as RingChoice)?.Key ?? "").ToArray() : null);
+                    ? ringBoxes.Select(box => (box.SelectedItem as RingChoice)?.Key ?? "").ToArray() : null,
+                service == QuotaService.Custom ? selected.Id : null, total, consumed, service == QuotaService.Custom ? unit.Text.Trim() : null);
             var updated = new List<QuotaAccount>(accounts);
             if (index < 0)
             {
@@ -258,15 +329,22 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         };
         discover.IsEnabled = save.IsEnabled;
         add.IsEnabled = save.IsEnabled;
-        add.Click += (_, _) =>
+        BeginAdd = () =>
         {
+            if (!add.IsEnabled) return;
             accountList.SelectedIndex = 0;
             editor.Visibility = Visibility.Visible;
+            editor.UpdateLayout();
+            editor.BringIntoView();
             name.Focus();
         };
+        add.Click += (_, _) => BeginAdd();
         discover.Click += (_, _) =>
         {
-            var found = LocalAiDiscovery.Detect().Where(item => accounts.All(account => account.Service != item.Service)).ToArray();
+            var found = LocalAiDiscovery.Detect().Concat(AgentInventory.Tools
+                .Where(t => (!Enum.TryParse<QuotaService>(t.Id, out _) || t.Id == "DeepSeek") && t.Detected)
+                .Select(t => new QuotaAccount(Guid.NewGuid(), t.Id == "DeepSeek" ? QuotaService.DeepSeek : QuotaService.Custom, t.Name, "Blue", false, AgentId: t.Id)))
+                .Where(item => accounts.All(account => account.Brand != item.Brand)).ToArray();
             if (found.Length == 0)
             {
                 status.Text = "没有发现尚未添加的本机工具。";
@@ -306,7 +384,7 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         {
             Label("服务"), services, Label("显示名称"), name,
             Label("配色"), palette, pinned, localLabel, localPath, profileLabel, profilePath,
-            passwordLabel, password, creditsLabel, credits, rings, note,
+            passwordLabel, keyField, creditsLabel, credits, custom, rings, note,
             new StackPanel
             {
                 Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0),
@@ -317,7 +395,7 @@ internal sealed class QuotaSettingsPanel : ScrollViewer
         {
             var item = controls[index];
             if (item is TextBlock label && index + 1 < controls.Length
-                && controls[index + 1] is FrameworkElement input && input is ComboBox or TextBox or PasswordBox)
+                && controls[index + 1] is FrameworkElement input && input is ComboBox or TextBox or PasswordBox or SavedSecret)
             {
                 editor.Children.Add(SettingsRows.Row(label, input));
                 index++;

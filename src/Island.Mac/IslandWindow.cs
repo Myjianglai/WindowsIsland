@@ -206,7 +206,9 @@ internal sealed partial class IslandWindow : Window
 
     private void UpdateSummary()
     {
-        if(!_expanded && DesignCompact())return;
+        if(Quiet){_alertEnd=default;_compactAlert=null;}
+        var reminder=Quiet?"":Island.App.UI.Reimbursement.Reminder();
+        if(reminder==""&&!_expanded && DesignCompact())return;
         var now = DateTime.Now;
         var state = CompactPresentation(now);
         var agentCaption=AgentCompactCaption();
@@ -220,6 +222,10 @@ internal sealed partial class IslandWindow : Window
         {
             settlement = false;
             state = (_compactAlert, [], false);
+        }
+        if(reminder!=""&&_alertEnd<=DateTimeOffset.Now)
+        {
+            settlement=false;composed=false;state=("AI 报销 · "+reminder,[],false);
         }
         _summary.Text = state.Caption;
         ToolTip.SetTip(_summary, _jiraCredentials is null ? "未登录 Jira · 当前时间" :
@@ -318,6 +324,7 @@ internal sealed partial class IslandWindow : Window
         _polling = true;
         try
         {
+            if(!_previewMode)PollQuietAndClaims();
             bool changed = await PollAgents();
             if (changed && _expanded && _page == "AI 会话") ShowAgents();
             var now = DateTimeOffset.Now;
@@ -330,7 +337,7 @@ internal sealed partial class IslandWindow : Window
             {
                 _compactAlert = $"待办提醒 · {due[0].Title}";
                 _alertEnd = now.AddSeconds(5);
-                if (_expanded) _status.Text = _compactAlert;
+                if (_expanded&&!Quiet) _status.Text = _compactAlert;
             }
             ExpireClipboard(now);
             if (_prefs.Clipboard && Clipboard is { } clipboard && await clipboard.TryGetTextAsync() is { Length: > 0 } value &&

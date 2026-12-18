@@ -88,7 +88,7 @@ internal sealed class GeneralSettings : ScrollViewer
         var compactOrder = new StackPanel();
         var contentOptions = new Dictionary<NotchItem, (string Title, CheckBox Toggle)>
         {
-            [NotchItem.Quotas] = ("配额环", compactQuotas), [NotchItem.Music] = ("正在播放的音乐", compactMusic),
+            [NotchItem.Quotas] = ("Agent 余额", compactQuotas), [NotchItem.Music] = ("正在播放的音乐", compactMusic),
             [NotchItem.System] = ("系统监控", compactSystem),
             [NotchItem.Devices] = ("设备与电脑电量", compactDevices), [NotchItem.Clock] = ("时间", compactClock),
             [NotchItem.Todo] = ("待办提醒", compactTodo),
@@ -144,14 +144,14 @@ internal sealed class GeneralSettings : ScrollViewer
         compactContent.Children.Add(SettingsRows.Row("显示律动条", rhythm));
         SettingsRows.Section(QuotaAppearance, "配额显示");
         bool useMultipleRings = settings.MultipleRings;
-        var ringChoices = SettingsRows.Choices(useMultipleRings ? 1 : 0, index => { useMultipleRings = index == 1; QueueApply(); }, "单环", "多环");
+        var ringChoices = SettingsRows.Choices(useMultipleRings ? 1 : 0, index => { useMultipleRings = index == 1; QueueApply(); }, "单周期", "多周期");
         var quotaChoices = SettingsRows.Choices(showRemaining ? 1 : 0, index => { showRemaining = index == 1; QueueApply(); }, "已用额度", "剩余额度");
         var chartChoices = SettingsRows.Choices((int)quotaChart,
             index => { quotaChart = (QuotaChartStyle)index; QueueApply(); }, "进度条", "环形");
         QuotaAppearance.Children.Add(SettingsRows.Row("展开页图表", chartChoices));
-        QuotaAppearance.Children.Add(SettingsRows.Row("收起时配额环", ringChoices));
-        QuotaAppearance.Children.Add(SettingsRows.Row("显示已用或剩余", quotaChoices));
-        QuotaAppearance.Children.Add(SettingsRows.Row("环内显示首字母", ringInitial));
+        QuotaAppearance.Children.Add(SettingsRows.Row("收起时显示的余额周期", ringChoices));
+        QuotaAppearance.Children.Add(SettingsRows.Row("展开页显示已用或剩余", quotaChoices));
+        QuotaAppearance.Children.Add(SettingsRows.Row("AI 会话额度环内显示首字母", ringInitial));
 
         SettingsRows.Section(display, "显示器与时钟");
         var monitors = Forms.Screen.AllScreens.Select((screen, index) => new MonitorChoice(screen.DeviceName,

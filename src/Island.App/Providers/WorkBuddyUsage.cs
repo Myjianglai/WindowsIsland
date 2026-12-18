@@ -12,9 +12,11 @@ namespace Island.App.Providers;
 
 internal static class WorkBuddyUsage
 {
+#if WINDOWS
     public static readonly QuotaAccount LocalAccount =
         new(new Guid("53cdd614-95c5-4ae7-be2f-a9f45f0c7a1a"), QuotaService.WorkBuddy, "WorkBuddy", "Blue", false);
 
+#endif
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private static readonly EnumerationOptions ProjectFiles = new()
     {
@@ -22,9 +24,11 @@ internal static class WorkBuddyUsage
         AttributesToSkip = FileAttributes.ReparsePoint
     };
 
+#if WINDOWS
     internal static QuotaAccountStatus Read(QuotaAccount account, DateTimeOffset now, CancellationToken token)
     {
-        var (today, week, hasUsage) = ReadCredits(WorkBuddySessions.Roots, now, token);
+        var buckets = new Dictionary<long,QuotaPoint>();
+        var (today, week, hasUsage) = ReadCredits(WorkBuddySessions.Roots, now, token, buckets);
         var details = new List<string>();
         if (hasUsage)
         {
@@ -34,13 +38,18 @@ internal static class WorkBuddyUsage
         if (account.ManualCredits is { } balance) details.Add($"剩余 {balance:0.##} 积分（手动录入）");
         if (details.Count == 0) details.Add("等待 WorkBuddy 写入本机会话用量");
         return QuotaProvider.Status(account, hasUsage ? $"{week:0} 积分 · 7 天"
-            : account.ManualCredits is { } manual ? $"剩余 {manual:0.##} 积分" : "未知", details.ToArray());
+            : account.ManualCredits is { } manual ? $"剩余 {manual:0.##} 积分" : "未知", details.ToArray()) with
+        {
+            History = new Dictionary<string,QuotaPoint[]> { ["credits"] = buckets.Values.OrderBy(x => x.Time).ToArray() },
+            Remaining = account.ManualCredits is { } left ? $"{left:0.##} 积分" : null
+        };
     }
 
+#endif
     internal static (decimal Today, decimal Week, bool HasUsage) ReadCredits(
-        IEnumerable<string> roots, DateTimeOffset now, CancellationToken token)
+        IEnumerable<string> roots, DateTimeOffset now, CancellationToken token, Dictionary<long,QuotaPoint>? buckets = null)
     {
-        var start = now.AddDays(-7);
+        var start = now.AddDays(buckets == null ? -7 : -30);
         var midnight = new DateTimeOffset(now.LocalDateTime.Date);
         var paths = roots.SelectMany(root => RecentProjectFiles(root, start))
             .OrderByDescending(file => file.LastWriteTimeUtc).Take(256).ToArray();
@@ -66,8 +75,15 @@ internal static class WorkBuddyUsage
                     offset = lineEnd + 1;
                     if (line.Span.StartsWith("\uFEFF"u8)) line = line[3..];
                     if (line.Span.IndexOf("\"rawUsage\""u8) < 0) continue;
-                    if (!TryReadCredit(line, file.LastWriteTimeUtc, out var time, out var id, out var credit)
+                    if (!TryReadCredit(line, file.LastWriteTimeUtc, out var time, out var id, out var credit, out var input, out var output)
                         || time < start || time > now || (id is not null && !seen.Add(id))) continue;
+                    if (buckets != null)
+                    {
+                        var hour = time.ToUnixTimeSeconds() / 3600;
+                        var prev = buckets.GetValueOrDefault(hour) ?? new QuotaPoint(0,0,0,0,0);
+                        buckets[hour] = new(Math.Max(time.ToUnixTimeSeconds(),prev.Time),prev.Value+(double)credit,prev.Count+1,prev.Input+input,prev.Output+output);
+                    }
+                    if (time < now.AddDays(-7)) continue;
                     hasUsage = true;
                     week += credit;
                     if (time >= midnight) today += credit;
@@ -93,8 +109,9 @@ internal static class WorkBuddyUsage
     }
 
     private static bool TryReadCredit(ReadOnlyMemory<byte> line, DateTime fallback, out DateTimeOffset time,
-        out string? id, out decimal credit)
+        out string? id, out decimal credit, out long? input, out long? output)
     {
+        input = output = null;
         time = fallback;
         id = null;
         credit = 0;
@@ -105,6 +122,10 @@ internal static class WorkBuddyUsage
             if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("providerData", out var provider)
                 || provider.ValueKind != JsonValueKind.Object || !provider.TryGetProperty("rawUsage", out var usage)
                 || usage.ValueKind != JsonValueKind.Object || !usage.TryGetProperty("credit", out var value)) return false;
+            static long? Tokens(JsonElement obj, string key) => obj.TryGetProperty(key,out var field) && field.ValueKind == JsonValueKind.Number &&
+                field.TryGetInt64(out var n) && n is >= 0 and <= 1000000000 ? n : null;
+            input = Tokens(usage, "prompt_tokens");
+            output = Tokens(usage, "completion_tokens");
             bool valid = value.ValueKind switch
             {
                 JsonValueKind.Number => value.TryGetDecimal(out credit),

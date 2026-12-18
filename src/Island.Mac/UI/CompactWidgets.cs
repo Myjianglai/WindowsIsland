@@ -168,6 +168,11 @@ internal sealed partial class IslandWindow
             switch (widget)
             {
                 case "配额环":
+                    foreach(var manual in ManualBalances().Take(_prefs.MultipleRings?4:1))
+                    {
+                        _widgets.Children.Add(AgentBrand(manual.Source));
+                        _widgets.Children.Add(Text(manual.Name+" "+manual.Value,12));
+                    }
                     foreach (var (key, slot) in _agentQuotaSlots.Take(_prefs.MultipleRings ? 4 : 1))
                     {
                         var ring = new Grid { Width = 24, Height = 24 };
@@ -179,6 +184,8 @@ internal sealed partial class IslandWindow
                             ring.Children.Add(initial);
                         }
                         ToolTip.SetTip(ring, $"{key} · 已用 {slot.Used:0.#}%");
+                        _widgets.Children.Add(AgentBrand(key.Split('/')[0]));
+                        _widgets.Children.Add(Text($"{key.Split('/')[0]}  {100-slot.Used:0.#}%",12));
                         _widgets.Children.Add(ring);
                     }
                     break;

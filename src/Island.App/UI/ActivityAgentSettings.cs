@@ -125,21 +125,7 @@ internal sealed partial class ActivityPanel
     {
         if (tool.Id == "WorkBuddy" && Island.App.Providers.WorkBuddySessions.Detected) return "读取本机会话状态";
         if (tool.HookFile is null) return "仅检测安装与配置";
-        var path = Path.Combine(tool.Directory, tool.HookFile);
-        var script = Path.Combine(Folder, "agent-hook.ps1");
-        if (!File.Exists(path) || !File.Exists(script)) return "未安装钩子";
-        try
-        {
-            var root = JsonNode.Parse(File.ReadAllText(path));
-            if (root?["disableAllHooks"]?.ToString() == "true") return "钩子已被禁用";
-            var hooks = root?["hooks"] as JsonObject;
-            return tool.Events!.All(name => hooks?[name] is JsonArray groups && groups.OfType<JsonObject>().Any(group =>
-                group["hooks"] is JsonArray entries && entries.OfType<JsonObject>().Any(entry =>
-                entry["command"]?.ToString() == $"powershell.exe -NoProfile -File \"{script}\" {tool.Id}")))
-                ? "已安装钩子" : "未安装或需要修复";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        { return "无法读取钩子配置"; }
+        return HookManager.Status(tool);
     }
 
     private static FrameworkElement BuildHookSettings(Action<ActivityOptions> save)
@@ -159,10 +145,10 @@ internal sealed partial class ActivityPanel
         body.Unloaded += (_, _) => stateTimer.Stop();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var install = new Button { Content = "安装 / 修复" };
-        var refresh = new Button { Content = "重新检测", Margin = new Thickness(8, 0, 0, 0) };
+        var refresh = new Button { Content = "一键诊断", Margin = new Thickness(8, 0, 0, 0) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { install, refresh } };
         body.Children.Add(SettingsRows.Row(status, actions));
-        SettingsRows.Section(body, "显示哪些 Agent");
+        SettingsRows.Section(body, "会话来源 · 开关控制显示");
         var installed = new UniformGrid { Columns = 3 };
         installed.SizeChanged += (_, e) => installed.Columns = e.NewSize.Width < 540 ? 1 : e.NewSize.Width < 790 ? 2 : 3;
         body.Children.Add(installed);
@@ -178,15 +164,15 @@ internal sealed partial class ActivityPanel
             var detected = AgentInventory.Tools.Where(tool => tool.Detected).ToArray();
             candidates = detected.Where(tool => tool.HookFile is not null).ToArray();
             install.IsEnabled = candidates.Length > 0;
-            status.Text = notice ?? (candidates.Length == 0 ? "未检测到可安装钩子的 Agent。" :
+            status.Text = notice ?? _hookNotice ?? (candidates.Length == 0 ? "未检测到可安装钩子的 Agent。" :
                 candidates.All(tool => HookStatus(tool) == "已安装钩子") ? "钩子已配置。Agent 重启后生效。" :
                 "部分 Agent 尚未安装钩子。点击「安装 / 修复」，然后重新启动对应工具。");
-            status.Foreground = error || candidates.Any(tool => HookStatus(tool) != "已安装钩子")
+            status.Foreground = error || _hookNotice != null || candidates.Any(tool => HookStatus(tool) != "已安装钩子")
                 ? SettingsRows.Brush(SettingsRows.Canvas.Color.R < 128 ? "#FFD16B" : "#8A5300") : SettingsRows.Muted;
             foreach (var tool in AgentInventory.Tools)
             {
                 bool present = detected.Contains(tool);
-                string hookStatus = present ? HookStatus(tool) : "未检测到";
+                string hookStatus = present ? HookStatus(tool) : tool.HookFile != null ? "未检测到 · 支持钩子" : "未检测到";
                 var caption = new TextBlock { Text = tool.Name, FontWeight = FontWeights.SemiBold,
                     Foreground = SettingsRows.Ink, TextWrapping = TextWrapping.Wrap };
                 var label = new StackPanel { Children = { caption, new TextBlock
@@ -212,12 +198,23 @@ internal sealed partial class ActivityPanel
                         {
                             "Codex" => Options with { Codex = enable }, "Claude" => Options with { Claude = enable },
                             "WorkBuddy" => Options with { WorkBuddy = enable },
-                            _ => Options with { Qwen = enable }
+                            "Qwen" => Options with { Qwen = enable },
+                            _ => Options with { HiddenAgents = enable
+                                ? (Options.HiddenAgents ?? []).Where(id => id != tool.Id).ToArray()
+                                : [.. Options.HiddenAgents ?? [], tool.Id] }
                         });
                         toggle.IsChecked = SourceEnabled(tool.Id);
                     };
                     DockPanel.SetDock(toggle, Dock.Right);
                     content.Children.Add(toggle);
+                }
+                if (present && tool.HookFile != null)
+                {
+                    var action = new Button { Content = hookStatus == WindowsAgentHooks.Installed ? "修复" : "安装钩子",
+                        HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0),
+                        ToolTip = Path.Combine(tool.Directory, tool.HookFile) };
+                    action.Click += async (_, _) => await Diagnose(true, tool);
+                    label.Children.Add(action);
                 }
                 content.Children.Add(label);
                 (present ? installed : missing).Children.Add(new Border { Child = content, Background = SettingsRows.Surface,
@@ -226,12 +223,29 @@ internal sealed partial class ActivityPanel
             }
             more.Header = $"更多 Agent（未检测到 {missing.Children.Count}）";
         }
-        refresh.Click += (_, _) => Refresh();
-        install.Click += (_, _) =>
+        async System.Threading.Tasks.Task Diagnose(bool repair, AgentTool? single = null)
         {
-            try { InstallHooks(candidates); Refresh("钩子已写入。请重启 Agent，并在 Codex 中信任钩子。"); }
-            catch (Exception ex) { Refresh("安装未完成 · " + ex.Message, true); }
-        };
+            Refresh();
+            if (candidates.Length == 0) return;
+            var targets = single is null ? candidates : candidates.Where(t => t == single).ToArray();
+            if (targets.Length == 0) return;
+            installed.IsEnabled = install.IsEnabled = refresh.IsEnabled = false;
+            status.Text = repair ? "正在校验并修复钩子…" : "正在验证程序启动和事件读写…";
+            try
+            {
+                _hookNotice = repair ? await ConfigureHooksAsync(targets, true) : await HookManager.ProbeAsync();
+                if (_hookNotice != null) { Refresh(_hookNotice, true); return; }
+                var issues = targets.Where(t => HookStatus(t) != WindowsAgentHooks.Installed)
+                    .Select(t => t.Name + " · " + HookStatus(t)).ToArray();
+                if (issues.Length > 0) { Refresh(string.Join("\n", issues), true); return; }
+                Refresh(repair ? "原生钩子已通过自检。请重启对应 Agent，Codex 如提示请重新确认信任。" :
+                    Options.Enabled ? "运行正常 · 钩子配置、程序启动和事件读写均已通过自检。" : "钩子自检通过，AI 会话监控当前已关闭。");
+            }
+            catch (Exception ex) { Refresh("检查未完成 · " + ex.Message, true); }
+            finally { installed.IsEnabled = refresh.IsEnabled = true; install.IsEnabled = candidates.Length > 0; }
+        }
+        refresh.Click += async (_, _) => await Diagnose(false);
+        install.Click += async (_, _) => await Diagnose(true);
         body.Loaded += (_, _) => Refresh();
         Refresh();
         return body;

@@ -19,6 +19,8 @@
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <PackageReference Include="MailKit" Version="5.0.0" />
     <AvaloniaResource Include="Island.png" />
+    <EmbeddedResource Include="../Island.App/UI/QuotaBrands.xaml" LogicalName="Island.Brands" />
+    <Content Include="../Island.App/Licenses/LobeIcons.txt" Link="Licenses/LobeIcons.txt" CopyToOutputDirectory="PreserveNewest" />
     <AvaloniaResource Include="Assets/UiIcons/*.svg" />
     <Content Include="Assets/UiIcons/*.txt" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="../Island.App/Licenses/IconPark-Apache-2.0.txt" LogicalName="Island.IconParkLicense" />
@@ -26,6 +28,11 @@
     <AvaloniaResource Include="../Island.App/Assets/MessageBrands/*.png" Link="Assets/MessageBrands/%(Filename)%(Extension)" />
     <AvaloniaResource Include="../Island.App/Assets/AgentBrands/*.png" Link="Assets/AgentBrands/%(Filename)%(Extension)" />
     <ProjectReference Include="../Island.Core/Island.Core.csproj" />
+    <Compile Include="../Island.App/Providers/WorkBuddyUsage.cs" Link="Shared/WorkBuddyUsage.cs" />
+    <Compile Include="../Island.App/UI/ClaimEngine.cs" Link="Shared/ClaimEngine.cs" />
+    <Compile Include="../Island.App/UI/ProofCleanup.cs" Link="Shared/ProofCleanup.cs" />
+    <Compile Include="../Island.App/Persistence/ProofStorage.cs" Link="Shared/ProofStorage.cs" />
+    <Compile Include="../Island.App/Providers/ClaudeModelUsage.cs" Link="Shared/ClaudeModelUsage.cs" />
     <Compile Include="../Island.App/Persistence/CountdownDates.cs" Link="Shared/CountdownDates.cs" />
     <Compile Include="../Island.App/Providers/CodexTurnLog.cs" Link="Shared/CodexTurnLog.cs" />
     <Compile Include="../Island.App/Providers/LogitechProtocol.cs" Link="Shared/LogitechProtocol.cs" />

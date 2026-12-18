@@ -59,6 +59,19 @@ internal sealed class IslandPresenter
     public IslandPresenter(IslandWindow view)
     {
         _view = view;
+        WorkMode.Transition += active =>
+        {
+            ActivityPanel.QuietBoundary = Stopwatch.GetTimestamp();
+            if (active)
+            {
+                _agentNotices.Clear();
+                _activeAgentNotice = null;
+                ClearMessageDemo();
+                Reimbursement.DismissReminder();
+                AgentReminderAudio.Stop();
+            }
+            if (_state != IslandState.Expanded) ChangeState(IslandState.Compact);
+        };
         _view.CollapseRequested += () =>
         {
             if (_state!=IslandState.Expanded || _view.IsApprovalVisible) return;
@@ -109,7 +122,7 @@ internal sealed class IslandPresenter
         };
         _view.MessageDemoRequested += sample =>
         {
-            if (_view.IsAvoided || _view.IsDragging || _state == IslandState.Banner || _view.IsApprovalVisible) return;
+            if (WorkMode.Active || _view.IsAvoided || _view.IsDragging || _state == IslandState.Banner || _view.IsApprovalVisible) return;
             _messageDemo = true;
             _view.SetMessageDemo(sample);
             _messagePreviewStarted = Stopwatch.GetTimestamp();
@@ -126,7 +139,11 @@ internal sealed class IslandPresenter
     public async Task RunAsync(IslandEventBus events, CancellationToken cancellationToken)
     {
         EventHandler remind = (_, _) => _view.CheckTodoReminders(events.TryPublish);
-        EventHandler agent = (_, _) => _view.CheckAgentActivity(events.TryPublish);
+        EventHandler agent = (_, _) =>
+        {
+            WorkMode.Tick(DateTime.Now);
+            _view.CheckAgentActivity(events.TryPublish);
+        };
         try
         {
             _pointer.Start();
@@ -163,6 +180,7 @@ internal sealed class IslandPresenter
                     continue;
                 }
                 bool recorded = _view.RecordMessage(message);
+                if (WorkMode.Active) continue;
                 if (recorded && !_view.Quiet) _view.RevealMessage();
                 if ((_view.Quiet || _view.SuppressPreview) && message.AgentNotice?.Kind != AgentNoticeKind.Approval) continue;
                 if (message.Type is IslandEventType.Notification or IslandEventType.Mail &&
@@ -199,10 +217,20 @@ internal sealed class IslandPresenter
                     TickAgentNotices();
                     continue;
                 }
-                while (_view.IsEditingTodo || _view.IsApprovalVisible)
+                long boundary = ActivityPanel.QuietBoundary;
+                while (!WorkMode.Active && (_view.IsEditingTodo || _view.IsApprovalVisible))
                     await Task.Delay(120, cancellationToken);
+                if (WorkMode.Active || boundary != ActivityPanel.QuietBoundary) continue;
                 ChangeState(IslandState.Banner, message);
-                await Task.Delay(message.Timeout, cancellationToken);
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    void Interrupt(bool active) { if (active) timeout.Cancel(); }
+                    WorkMode.Transition += Interrupt;
+                    try { await Task.Delay(message.Timeout, timeout.Token); }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { continue; }
+                    finally { WorkMode.Transition -= Interrupt; }
+                }
+                if (_state != IslandState.Banner || boundary != ActivityPanel.QuietBoundary) continue;
                 // 等待收起动画走完，再消费下一条横幅。
                 var collapsed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _view.Display(IslandState.Compact, null, () => collapsed.TrySetResult());
@@ -222,6 +250,7 @@ internal sealed class IslandPresenter
 
     private void TickAgentNotices()
     {
+        if (WorkMode.Active) return;
         long now = Stopwatch.GetTimestamp();
         if (_activeAgentNotice is { } active)
         {

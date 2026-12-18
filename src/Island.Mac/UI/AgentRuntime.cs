@@ -34,9 +34,9 @@ internal sealed partial class IslandWindow
         _agentHotKeys?.Dispose();_agentHotKeys=null;
         bool approvals = _agents.Enabled && _agents.Approval;
         bool clipboard = (_prefs.Clipboard || _richClipboard) && _prefs.ClipboardShortcut;
-        if (!_previewMode && (approvals || clipboard || _prefs.JoinKey != null))
+        if (!_previewMode)
             _agentHotKeys = new MacAgentHotKeys(DecideSingleAgent, approvals, clipboard ? OpenClipboardHistory : null,
-                _prefs.PasteKey, JoinMeeting, _prefs.JoinKey);
+                _prefs.PasteKey, JoinMeeting, _prefs.JoinKey, ToggleFocusMode);
     }
     private bool _watchCodexQuota=Load<bool?>("agent-quota-watch.json")??false;
     private DateTimeOffset _nextQuotaRead;
@@ -50,6 +50,7 @@ internal sealed partial class IslandWindow
             if(!double.IsFinite(slot.Used)||slot.Used<0||slot.Used>100)continue;
             string key=source+"/"+slot.Key;
             _agentQuotaSlots.TryGetValue(key,out var old);_agentQuotaSlots[key]=slot;
+            RecordQuota(key,slot.Used);RenderQuotaOverview();
             if(!_agents.SourceEnabled(source)||threshold<=0)continue;
             AgentNoticeKind? kind=slot.Used>=threshold&&(old is null||old.Used<threshold)?AgentNoticeKind.QuotaLow:
                 old is not null&&old.Used>=threshold&&slot.Used<old.Used&&
@@ -57,7 +58,7 @@ internal sealed partial class IslandWindow
                  old.Reset is {}before&&slot.Reset is {}after&&after>before)?AgentNoticeKind.QuotaReset:null;
             if(kind is not {}notice)continue;
             var item=new AgentSession("quota-"+slot.Key,source,$"{slot.Key} · 已用 {slot.Used:0.#}%","额度",DateTimeOffset.Now,null,null,false);
-            if(!_previewMode)AgentReminderAudio.Play(notice);
+            if(!_previewMode&&!Quiet)AgentReminderAudio.Play(notice);
             if(AgentReminders.ShowOnIsland(notice))ShowAgentNotice(item,notice);
         }
     }
@@ -184,7 +185,7 @@ internal sealed partial class IslandWindow
         {
             if(_idleNotices.GetValueOrDefault((item.Source,item.Id))==item.Time)continue;
             _idleNotices[(item.Source,item.Id)]=item.Time;
-            AgentReminderAudio.Play(AgentNoticeKind.Idle,foreground:InAgentForeground(item));
+            if(!Quiet)AgentReminderAudio.Play(AgentNoticeKind.Idle,foreground:InAgentForeground(item));
         }
         if(_agentNoticeWindow is not null&&now>=_noticeExpires)
         {
@@ -211,7 +212,7 @@ internal sealed partial class IslandWindow
         }
         if(item.Request is {}request&&AgentApprovals.EnabledFor(_agents,item.Source)&&AgentApprovals.Valid(item,DateTimeOffset.UtcNow))
         {
-            if(!_agents.ApprovalInForeground&&InAgentForeground(item)){AgentApprovals.Reply(item,"terminal");return;}
+            if(Quiet||!_agents.ApprovalInForeground&&InAgentForeground(item)){AgentApprovals.Reply(item,"terminal");return;}
             _agentApprovals[request]=item;
         }
         var kind=item.LastEvent switch
@@ -222,7 +223,7 @@ internal sealed partial class IslandWindow
             _=>item.State switch{"待确认"=>AgentNoticeKind.Approval,"等待回答"=>AgentNoticeKind.Question,
                 "等你回复"=>AgentNoticeKind.YourTurn,"已完成"=>AgentNoticeKind.Done,"出错"=>AgentNoticeKind.Error,_=>(AgentNoticeKind?)null}
         };
-        if(kind is not {}notice)return;
+        if(Quiet||kind is not {}notice)return;
         AgentReminderAudio.Play(notice,foreground:InAgentForeground(item));
         if(AgentReminders.ShowOnIsland(notice))ShowAgentNotice(item,notice);
     }
@@ -264,7 +265,7 @@ internal sealed partial class IslandWindow
     }
     private void ShowAgentNotice(AgentSession item,AgentNoticeKind kind,bool preview=false)
     {
-        if(_previewMode&&!preview)return;
+        if((_previewMode||Quiet)&&!preview)return;
         _agentNotices.RemoveAll(x=>x.Session.Id==item.Id&&x.Session.Source==item.Source&&
             (x.Session.Request==item.Request||x.Session.Request is null&&item.Request is null));
         _agentNotices.Add((item,kind));

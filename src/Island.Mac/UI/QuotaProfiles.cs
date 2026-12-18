@@ -13,7 +13,7 @@ internal sealed partial class IslandWindow
     {
         _body.Children.Add(Text("其他额度账号", 17));
         var name = new TextBox { Watermark = "账号名称" };
-        var service = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "WorkBuddy" }, SelectedIndex = 0 };
+        var service = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "WorkBuddy" }.Concat(Brands.Value.Keys).Distinct().ToArray(), SelectedIndex = 0 };
         var value = new TextBox { Watermark = "已登录的 Codex 配置目录", MinWidth = 240 };
         service.SelectionChanged += (_, _) =>
         {
@@ -21,16 +21,17 @@ internal sealed partial class IslandWindow
             value.Watermark = service.SelectedIndex switch
             {
                 1 => "Claude 官方状态栏 JSON 路径",
-                2 => "手动录入剩余积分",
-                _ => "已登录的 Codex 配置目录"
+                0 => "已登录的 Codex 配置目录",
+                _ => "手动录入剩余额度"
             };
         };
         var profiles = new StackPanel { Spacing = 6 };
         void Save(QuotaProfile[] entries)
         {
             LocalDataStore.WriteProtected("quota-profiles.json", entries);
+            foreach(var p in entries.Where(p=>p.Service is not ("Claude" or "Codex")))RecordQuota(p.Id.ToString(),(double)p.Credits);
             _quotaProfiles = entries;
-            Render();
+            Render();RenderQuotaOverview();
         }
 
         void Render()
@@ -40,7 +41,7 @@ internal sealed partial class IslandWindow
             {
                 var status = Muted("");
                 var box = new StackPanel { Spacing = 6, Children = { Text($"{profile.Name} · {profile.Service}"), status } };
-                if (profile.Service == "WorkBuddy")
+                if (profile.Service is not ("Codex" or "Claude"))
                 {
                     var credits = new NumericUpDown { Minimum = 0, Maximum = decimal.MaxValue, Value = profile.Credits };
                     status.Text = $"剩余 {profile.Credits:0.##} 积分 · 手动记录";
@@ -57,6 +58,7 @@ internal sealed partial class IslandWindow
                             var slots = profile.Service == "Codex"
                                 ? (await MacServices.ReadCodexQuotaSnapshot(profile.Path)).Slots
                                 : await ReadClaudeProfile(profile.Path);
+                            ObserveAgentQuota(profile.Service,slots.Select(s=>s with{Key=profile.Name+" · "+s.Key}));
                             status.Text = slots.Length == 0 ? "未返回额度数据" : "已更新";
                             foreach (var old in box.Children.Where(child => child is Grid or ProgressBar).ToArray()) box.Children.Remove(old);
                             foreach (var old in box.Children.OfType<TextBlock>().Skip(2).ToArray()) box.Children.Remove(old);
@@ -83,13 +85,13 @@ internal sealed partial class IslandWindow
             var kind = (string?)service.SelectedItem ?? "Codex";
             if (accountName.Length is 0 or > 60) throw new ArgumentException("请输入 1–60 字的账号名称。");
             decimal credits = 0;
-            if (kind == "WorkBuddy")
+            if (kind is not ("Codex" or "Claude"))
             {
                 if (!decimal.TryParse(input, out credits) || credits < 0) throw new ArgumentException("请输入非负积分。");
             }
             else if (!Path.IsPathFullyQualified(input) || !(kind == "Codex" ? Directory.Exists(input) : File.Exists(input)))
                 throw new ArgumentException("请输入存在的绝对路径。");
-            Save([.. _quotaProfiles, new(Guid.NewGuid(), accountName, kind, kind == "WorkBuddy" ? "" : input, credits)]);
+            Save([.. _quotaProfiles, new(Guid.NewGuid(), accountName, kind, kind is "Codex" or "Claude" ? input : "", credits)]);
             name.Text = value.Text = "";
             return Task.CompletedTask;
         })));
@@ -106,11 +108,15 @@ internal sealed partial class IslandWindow
 
     private void RenderDeepSeekBalance()
     {
-        var apiKey = new TextBox { Watermark = "API Key（仅用于本次查询）", PasswordChar = '●', MinWidth = 240 };
+        var vault=new KeychainValue("com.myjianglai.island.quota","DeepSeek");
+        bool saved=Load<bool>("deepseek-key-saved.json");
+        var remember=new CheckBox{Content="验证后存入钥匙串",IsChecked=saved};
+        var apiKey = new TextBox { Watermark = saved?"已保存 · 留空使用原密钥":"DeepSeek API Key", PasswordChar = '●', MinWidth = 240 };
         var status = Muted("");
         var query = ActionButton("查询余额", async () =>
         {
             var key = apiKey.Text?.Trim();
+            if(saved&&string.IsNullOrEmpty(key)&&!_previewMode)key=vault.Read<string>();
             if (string.IsNullOrEmpty(key) || key.Any(char.IsWhiteSpace))
                 throw new ArgumentException("请输入有效的 DeepSeek API Key。");
             apiKey.Text = "";
@@ -126,6 +132,15 @@ internal sealed partial class IslandWindow
                     return;
                 }
                 using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(_lifetime.Token));
+                if(remember.IsChecked==true&&!_previewMode)
+                {
+                    vault.Save(key);saved=true;LocalDataStore.WriteProtected("deepseek-key-saved.json",true);
+                    apiKey.Watermark="已保存 · 留空使用原密钥";
+                }
+                foreach(var info in json.RootElement.GetProperty("balance_infos").EnumerateArray())
+                    if(decimal.TryParse(info.GetProperty("total_balance").ToString(),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var balance))
+                        RecordQuota("DeepSeek/"+info.GetProperty("currency").ToString(),(double)balance);
+                RenderQuotaOverview();
                 var rows = json.RootElement.GetProperty("balance_infos").EnumerateArray()
                     .Select(row => $"{row.GetProperty("currency")} · 总余额 {row.GetProperty("total_balance")} · 充值 {row.GetProperty("topped_up_balance")} · 赠金 {row.GetProperty("granted_balance")}")
                     .ToArray();
@@ -136,7 +151,10 @@ internal sealed partial class IslandWindow
                 status.Text = "无法读取余额，请稍后重试";
             }
         });
-        _body.Children.Add(Card(new StackPanel { Spacing = 6, Children = { Text("DeepSeek"), Row(apiKey, query), status } }));
+        _body.Children.Add(Card(new StackPanel { Spacing = 6, Children = { Text("DeepSeek"), Row(apiKey, remember, query, ActionButton("移除密钥",()=>{
+            if(!_previewMode)vault.Delete();saved=false;remember.IsChecked=false;
+            LocalDataStore.WriteProtected("deepseek-key-saved.json",false);apiKey.Watermark="DeepSeek API Key";return Task.CompletedTask;
+        })), status } }));
     }
 
     private static async Task<MacQuotaSlot[]> ReadClaudeProfile(string path)

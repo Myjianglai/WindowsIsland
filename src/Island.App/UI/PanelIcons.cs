@@ -44,6 +44,8 @@ internal static class PanelIcons
         """;
 
     public static Path AuthenticationKey() => Iconfont(KeyShape);
+    public static Path Reimbursement() => Draw(
+        "M2,17 V1 L5,3 9,1 13,3 16,1 V17 L13,15 9,17 5,15 Z M6,5 L9,8 12,5 M6,8 H12 M6,11 H12 M9,8 V13");
     public static Path JsonBrackets() => Iconfont(JsonBracketsShape);
 
     private static Path Iconfont(string data)

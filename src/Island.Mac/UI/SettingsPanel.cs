@@ -138,7 +138,9 @@ internal sealed partial class IslandWindow
             case "任务列表":
                 SettingsSection("查询任务");AddSettingsRow("查询、加入待办与计算本月工时",Button("打开任务列表",()=>{Reveal("Jira 任务");}));
                 RenderJiraFilterSettings();break;
-            case "消息": RenderMailSettings();break;
+            case "本地存储":StoragePanel();break;
+            case "AI 报销":ClaimSettings();break;
+            case "消息": WorkSettings(); RenderMailSettings();break;
             case "AI 会话": RenderAgentSettings();break;
             case "剪贴板与文件":
             {
@@ -168,7 +170,9 @@ internal sealed partial class IslandWindow
                 AddSettingsChoice("显示已用或剩余", ["已用", "剩余"], _prefs.RemainingQuota ? "剩余" : "已用",
                     value => { _prefs = _prefs with { RemainingQuota = value == "剩余" }; SavePreferences(); });
                 AddSettingsToggle("附加账号后台额度提醒", _prefs.WatchExtraQuota, enabled => { _prefs = _prefs with { WatchExtraQuota = enabled }; SavePreferences(); });
-                SettingsSection("额度数据");AddSettingsRow("Codex / Claude 官方数据",Button("打开 AI 额度",()=>Reveal("AI 额度")));
+                SettingsSection("额度数据");
+                AddSettingsToggle("从 Claude Code 本地记录统计实际模型 Token",Island.App.Providers.ClaudeModelUsage.Enabled,v=>{Island.App.Providers.ClaudeModelUsage.Enabled=v;_tokens=[];RenderQuotaOverview();});
+                AddSettingsRow("Codex / Claude 官方数据",Button("打开 AI 额度",()=>Reveal("AI 额度")));
                 AddSettingsNote("当前可读取 Codex CLI 和 Claude 状态文件。阈值及重置提醒可在「AI 提醒」配置。额度页支持添加多个 Codex / Claude 账号及手动记录 WorkBuddy 积分。可单次查询 DeepSeek 余额。附加 Codex / Claude 账号刷新后显示额度环。");break;
             case "显示与设备":
                 SettingsSection("设备电量");AddSettingsRow("本机与蓝牙设备电量",Button("查看设备",()=>Reveal("设备")));
@@ -273,7 +277,7 @@ internal sealed partial class IslandWindow
     private void RenderJiraSettings()
     {
         var user=new TextBox{Text=_jiraCredentials?.Username??_jiraRememberedUsername};
-        var password=new TextBox{PasswordChar='●'};
+        var password=new TextBox{Watermark=_jiraCredentials!=null?"已保存 · 登录钥匙串":"请输入密码",PasswordChar='●'};
         var login = ActionButton("登录并记住账号",async()=>
         {
             if(string.IsNullOrWhiteSpace(user.Text)||string.IsNullOrEmpty(password.Text))throw new ArgumentException("请填写用户名和密码。");
@@ -317,10 +321,10 @@ internal sealed partial class IslandWindow
                 SavePreferences();
             });
         SettingsSection("邮箱");
-        var host=new TextBox{Watermark="IMAP 服务器（TLS 993）",Text=_mail?.Host};var address=new TextBox{Watermark="邮箱地址",Text=_mail?.Address};var password=new TextBox{Watermark="邮箱授权码",PasswordChar='●'};
+        var host=new TextBox{Watermark="IMAP 服务器（TLS 993）",Text=_mail?.Host};var address=new TextBox{Watermark="邮箱地址",Text=_mail?.Address};var password=new TextBox{Watermark=_mail.HasValue?"本次运行已配置":"邮箱授权码",PasswordChar='●'};
         _settingsBody.Children.Add(Card(new StackPanel{Spacing=7,Children={Text("邮箱数据源",16),host,address,password,Muted("授权码只用于本次运行，不写入配置文件。"),
             ActionButton("连接邮箱",async()=>{if(host.Text?.Trim() is not{Length:>0}server||address.Text?.Trim() is not{Length:>0}email||password.Text is not{Length:>0}secret)throw new ArgumentException("请填写服务器、邮箱和授权码。");
-                var previous=_mail;_mail=(server,email,secret);try{await CheckMail();password.Text="";SettingsFeedback("邮箱已连接");}catch{_mail=previous;throw;}}),
-            Flat("断开邮箱",()=>{_mail=null;_messages=[];SettingsFeedback("已断开邮箱");})}}));
+                var previous=_mail;_mail=(server,email,secret);try{await CheckMail();password.Text="";password.Watermark="本次运行已配置";SettingsFeedback("邮箱已连接");}catch{_mail=previous;throw;}}),
+            Flat("断开邮箱",()=>{_mail=null;password.Watermark="邮箱授权码";_messages=[];SettingsFeedback("已断开邮箱");})}}));
     }
 }

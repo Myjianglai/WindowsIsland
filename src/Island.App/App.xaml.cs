@@ -40,6 +40,7 @@ public partial class App : Application
     private readonly MusicProvider _musicProvider = new();
     private const int ClipboardHotkey = 0x517;
     private const int HotkeyMessage = 0x0312;
+    private const int WorkHotkey = 0x523;
     private const int MeetingHotkey = 0x522;
     private const int ApprovalHotkey = ClipboardHotkey + 1;
     private static readonly (uint Key, string Decision)[] ApprovalKeys = [('Y', "allow"), ('N', "deny"), ('T', "terminal")];
@@ -120,6 +121,8 @@ public partial class App : Application
         var presenter = new IslandPresenter(window);
         _openJiraCreate = () => presenter.OpenPage(IslandPage.Jira);
         MainWindow = window;
+        QuotaDashboard.AddAccount = () => { OpenSettings(); _settings?.AddQuotaAccount?.Invoke(); };
+        Reimbursement.NavigateSettings = target => { OpenSettings(); _settings?.ShowClaimSettings?.Invoke(target); };
 
         if (Environment.ProcessPath is { } path)
             _appIcon = Icon.ExtractAssociatedIcon(path);
@@ -191,6 +194,7 @@ public partial class App : Application
         ClipboardSettings.BindShortcut = BindClipboardShortcut;
         ClipboardSettings.Changed += () => BindClipboardShortcut(ClipboardSettings.Options);
         BindClipboardShortcut(ClipboardSettings.Options);
+        WorkMode.Start(enabled => enabled ? RegisterHotKey(hwnd, WorkHotkey, 0x4003, 'M') : UnregisterHotKey(hwnd, WorkHotkey));
         CalendarSettings.BindMeeting = BindMeeting;
         CalendarSettings.MeetingUnavailable = !BindMeeting(CalendarStore.Options);
         presenter.ApprovalVisibilityChanged += visible =>
@@ -205,6 +209,12 @@ public partial class App : Application
         {
             if (message != HotkeyMessage) return IntPtr.Zero;
             long hotkey = wparam.ToInt64();
+            if (hotkey == WorkHotkey && WorkMode.Registered)
+            {
+                WorkMode.Toggle();
+                handled = true;
+                return IntPtr.Zero;
+            }
             if (hotkey == MeetingHotkey && _meetingBound.HasValue)
             {
                 window.JoinCurrentMeeting();
@@ -255,6 +265,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _chatAlerts?.Dispose();
+        if (WorkMode.Registered) UnregisterHotKey(_hotkeyWindow, WorkHotkey);
         if (_hotkeyWindow != IntPtr.Zero) UnregisterHotKey(_hotkeyWindow, ClipboardHotkey);
         if (_savePreferences.IsEnabled) SavePreferences();
         _shutdown.Cancel();
@@ -293,6 +304,7 @@ public partial class App : Application
             _settings.Closed += (_, _) => _settings = null;
             _settings.Show();
         }
+        if (_settings.WindowState == WindowState.Minimized) _settings.WindowState = WindowState.Normal;
         _settings.Activate();
     }
 

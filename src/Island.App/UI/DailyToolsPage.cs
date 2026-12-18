@@ -29,9 +29,11 @@ internal sealed class DailyToolsPage : DockPanel
         Children.Add(header);
         Children.Add(_content);
 
-        AddTool("Basic 认证生成器", "生成 HTTP Authorization 请求头值",
+        AddTool("AI 报销", "扫描邮箱、上传凭证并提交报销",
+            PanelIcons.Reimbursement(), Reimbursement.OpenFromSummary);
+        AddPageTool("Basic 认证生成器", "生成 HTTP Authorization 请求头值",
             PanelIcons.AuthenticationKey(), BasicAuthenticationPage.Build);
-        AddTool("JSON 格式化", "缩进排版并检查 JSON 语法",
+        AddPageTool("JSON 格式化", "缩进排版并检查 JSON 语法",
             PanelIcons.JsonBrackets(), JsonFormattingPage.Build);
         PreviewMouseDown += (_, _) =>
         {
@@ -43,7 +45,17 @@ internal sealed class DailyToolsPage : DockPanel
         ShowCatalog();
     }
 
-    private void AddTool(string name, string description, Path icon, Func<FrameworkElement> build)
+    private void AddPageTool(string name, string description, Path icon, Func<FrameworkElement> build)
+    {
+        AddTool(name, description, icon, () =>
+        {
+            _heading.Text = name;
+            _back.Visibility = Visibility.Visible;
+            _content.Child = build();
+        });
+    }
+
+    private void AddTool(string name, string description, Path icon, Action open)
     {
         icon.Width = icon.Height = 20;
         icon.SetResourceReference(Shape.StrokeProperty, IslandTheme.Accent);
@@ -68,12 +80,7 @@ internal sealed class DailyToolsPage : DockPanel
         tile.Content = new DockPanel { Children = { badge, new StackPanel { Children = { title, subtitle } } } };
         AutomationProperties.SetName(tile, name);
         _catalog.SizeChanged += (_, e) => tile.Width = Math.Clamp(e.NewSize.Width - 10, 0, 288);
-        tile.Click += (_, _) =>
-        {
-            _heading.Text = name;
-            _back.Visibility = Visibility.Visible;
-            _content.Child = build();
-        };
+        tile.Click += (_, _) => open();
         _catalog.Children.Add(tile);
     }
 

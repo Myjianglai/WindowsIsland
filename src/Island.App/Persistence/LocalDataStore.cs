@@ -7,8 +7,7 @@ namespace Island.App.Persistence;
 
 internal static class LocalDataStore
 {
-    public static string DirectoryPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowsIsland");
+    public static string DirectoryPath { get; } = IslandStorage.Resolve();
 
     public static T? ReadProtected<T>(string name)
     {

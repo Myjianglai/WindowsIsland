@@ -12,6 +12,7 @@ internal sealed partial class IslandWindow
     {
         _body.Children.Clear();
         var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(ClaimEntry());
 
         var user = new TextBox { Watermark = "用户名" };
         var password = new TextBox { Watermark = "密码", PasswordChar = '●' };

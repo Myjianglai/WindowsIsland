@@ -21,7 +21,8 @@ internal static partial class AgentHooks
 
     public static void Receive(string source)
     {
-        if(source is not ("Codex" or "Claude" or "Qwen"))return;
+        if(source is not ("Codex" or "Claude" or "Qwen" or "Gemini" or "Cursor" or "Windsurf" or "Droid" or "CopilotStart" or "CopilotStop"))return;
+        if(source is "Gemini" or "Cursor")Console.WriteLine("{}");
         try
         {
             // Bound input to keep malformed hooks from exhausting the helper process.
@@ -41,7 +42,20 @@ internal static partial class AgentHooks
     internal static AgentSession? FromPayload(string source,JsonElement input)
     {
         var id=Read(input,"session_id");var kind=Read(input,"hook_event_name");
-        if(id is null)return null;
+        if(source=="Cursor")id=Read(input,"conversation_id");
+        if(source=="Windsurf"){id=Read(input,"trajectory_id");kind=Read(input,"agent_action_name");}
+        if(source is "CopilotStart" or "CopilotStop")
+        {
+            id=Read(input,"sessionId");kind=source=="CopilotStart"?"UserPromptSubmit":"Stop";source="Copilot";
+        }
+        kind=kind switch
+        {
+            "BeforeAgent" or "beforeSubmitPrompt" or "pre_user_prompt"=>"UserPromptSubmit",
+            "AfterAgent" or "post_cascade_response"=>"Stop",
+            "stop"=>Read(input,"status") switch{"error"=>"StopFailure","aborted"=>"Interrupt",_=>"Stop"},
+            _=>kind
+        };
+        if(string.IsNullOrWhiteSpace(id))return null;
         var tool=Read(input,"tool_name");
         bool question=tool is "AskUserQuestion" or "request_user_input" or "ask_user_question";
         var state=kind switch
@@ -53,7 +67,7 @@ internal static partial class AgentHooks
         };
         if(state is null)return null;
         var workspace=Read(input,"cwd");var title=source=="Codex"?ThreadTitle(id):null;
-        var prompt=Read(input,"prompt");
+        var prompt=source=="Windsurf"&&input.TryGetProperty("tool_info",out var info)?Read(info,"user_prompt"):Read(input,"prompt");
         if(prompt is not null)
         {
             prompt=System.Text.RegularExpressions.Regex.Replace(prompt,@"\s+"," ").Trim();
@@ -139,13 +153,18 @@ internal static partial class AgentHooks
 
     internal static string QwenHome => Environment.GetEnvironmentVariable("QWEN_CONFIG_DIR") ?? Path.Combine(Home,".qwen");
     internal static string ConfigPath(string source)=>source switch
-    { "Codex"=>Path.Combine(CodexHome,"hooks.json"),"Claude"=>Path.Combine(ClaudeHome,"settings.json"),"Qwen"=>Path.Combine(QwenHome,"settings.json"),_=>throw new ArgumentException("未知 Agent") };
+    { "Codex"=>Path.Combine(CodexHome,"hooks.json"),"Claude"=>Path.Combine(ClaudeHome,"settings.json"),"Qwen"=>Path.Combine(QwenHome,"settings.json"),_=>ToolPath(source) };
+    private static string ToolPath(string source)
+    {
+        var tool=AgentInventory.Tools.First(t=>t.Id==source&&t.HookFile!=null);
+        return Path.Combine(tool.Directory,tool.HookFile!);
+    }
     internal static string[] LifecycleEvents(string source)=>source switch
     {
         "Codex"=>["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","PermissionRequest","Stop","Interrupt","PreCompact"],
         "Claude"=>["SessionStart","UserPromptSubmit","PreToolUse","PostToolUse","PermissionRequest","Stop","StopFailure","SessionEnd","PreCompact"],
         "Qwen"=>["UserPromptSubmit","Stop","StopFailure","PermissionRequest","PreCompact","PreToolUse"],
-        _=>throw new ArgumentException("未知 Agent")
+        _=>AgentInventory.Tools.First(t=>t.Id==source).Events ?? throw new ArgumentException("未知 Agent")
     };
     public static void Install(IEnumerable<string>? sources=null)
     {
@@ -159,9 +178,26 @@ internal static partial class AgentHooks
     private static void InstallFor(string file, string executable, string source, string[] events)
     {
         var root = File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file))!.AsObject() : new JsonObject();
+        if(source=="Droid")
+        {
+            var dir=Path.GetDirectoryName(file)!;
+            var standalone=Path.Combine(dir,"hooks.json");
+            if(!File.Exists(standalone))standalone=Path.Combine(dir,"hooks","hooks.json");
+            if(File.Exists(standalone)&&JsonNode.Parse(File.ReadAllText(standalone)) is JsonObject other&&
+                (events.Any(other.ContainsKey)||other["hooksDisabled"]?.ToString()=="true"))
+                throw new IOException("Droid hooks.json 存在同名事件或已禁用钩子");
+        }
+        if(root["disableAllHooks"]?.ToString()=="true" || root["hooks"]?["hooksDisabled"]?.ToString()=="true")
+            throw new IOException("钩子已禁用，请检查 "+source);
+        if(source is "Cursor" or "Copilot")
+        {
+            root["version"] ??= 1;
+            if(root["version"]!.ToString()!="1")throw new IOException("不兼容的钩子版本");
+        }
         root["hooks"] ??= new JsonObject();
         var hooks = root["hooks"]!.AsObject();
-        foreach(var pair in hooks.ToArray())
+        bool flat=source is "Cursor" or "Windsurf" or "Copilot";
+        if(!flat)foreach(var pair in hooks.ToArray())
         {
             if(pair.Value is not JsonArray groups)continue;
             foreach(var group in groups.OfType<JsonObject>().ToArray())
@@ -178,9 +214,18 @@ internal static partial class AgentHooks
             hooks[name] ??= new JsonArray();
             var groups = hooks[name]!.AsArray();
             var command = $"{executable} --agent-hook {source}";
+            if(flat)
+            {
+                if(source=="Copilot")command+=name=="agentStop"?"Stop":"Start";
+                var key=source=="Copilot"?"bash":"command";
+                if(groups.OfType<JsonObject>().Any(x=>x[key]?.ToString()==command))continue;
+                var entry=new JsonObject{[key]=command};
+                if(source=="Copilot")entry["type"]="command";
+                groups.Add(entry);continue;
+            }
             if (groups.OfType<JsonObject>().Any(group => group["hooks"] is JsonArray entries &&
                 entries.OfType<JsonObject>().Any(entry => (string?)entry["command"] == command))) continue;
-            groups.Add(new JsonObject { ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = command, ["timeout"] = 60 }) });
+            groups.Add(new JsonObject { ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = command, ["timeout"] = source=="Gemini"?10000:60 }) });
         }
         if (File.Exists(file)) File.Copy(file, file + ".island-" + Guid.NewGuid().ToString("N") + ".bak");
         LocalDataStore.WriteAtomic(file, Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));

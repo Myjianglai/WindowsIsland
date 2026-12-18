@@ -38,7 +38,7 @@ internal sealed partial class IslandWindow
             Grid.SetRow(tile,row);Grid.SetColumn(tile,col);if(span)Grid.SetRowSpan(tile,2);board.Children.Add(tile);
         }
         var clock=new DockPanel();
-        var todo=new StackPanel{Spacing=3,Children={Flat("查看今天的待办",()=>SelectPage("待办")),_homeTasks,_homeWork,_habitText}};
+        var todo=new StackPanel{Spacing=3,Children={ClaimEntry(),Flat("查看今天的待办",()=>SelectPage("待办")),_homeTasks,_homeWork,_habitText}};
         DockPanel.SetDock(todo,Dock.Bottom);clock.Children.Add(todo);
         clock.Children.Add(new StackPanel{Spacing=4,Children={_homeDate,_homeClock}});
         Add(0,0,clock,true);
@@ -82,7 +82,9 @@ internal sealed partial class IslandWindow
         _networkTrend=new Avalonia.Controls.Shapes.Polyline{Stroke=new SolidColorBrush(Color.Parse("#60DCC9")),StrokeThickness=2,Width=120,Height=30,Stretch=Stretch.Fill,HorizontalAlignment=HorizontalAlignment.Left};
         Add(1,2,new StackPanel{Spacing=5,Children={HomeHeading("wifi","网速"),_homeNetwork,_homeUp,_networkTrend}});
         _homeJira = new StackPanel { Spacing = 7 };
-        Add(1,3,_homeJira);
+        var jira=Flat("",()=>SelectPage("Jira 任务"));jira.Content=_homeJira;jira.Padding=new Thickness(0);
+        Avalonia.Automation.AutomationProperties.SetName(jira,"打开 Jira 任务列表");
+        Add(1,3,jira);
         _lastHomeHours = null;
         UpdateHomeHours();
         _waterFill=new Border{Width=25,Height=0,VerticalAlignment=VerticalAlignment.Bottom,Background=new SolidColorBrush(Color.Parse("#408BA8")),CornerRadius=new CornerRadius(4)};

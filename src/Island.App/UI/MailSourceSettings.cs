@@ -85,7 +85,7 @@ internal sealed partial class ActivityPanel
                     try { MessageSources.Remove(account.Address); Refresh(); }
                     catch (Exception) { feedback.Text = "无法移除邮箱配置"; }
                 };
-                var label = new TextBlock { Text = account.Address };
+                var label = new TextBlock { Text = account.Address + "    ••••••••  已保存" };
                 label.Inlines.InsertBefore(label.Inlines.FirstInline,
                     new System.Windows.Documents.InlineUIContainer(SourceIcon(MessageSources.MailBrand(account.Address)))
                     { BaselineAlignment = BaselineAlignment.Center });

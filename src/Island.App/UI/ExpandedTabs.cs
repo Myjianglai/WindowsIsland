@@ -29,7 +29,7 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly Grid _clipboardPage = new();
     private readonly Border _shelfColumn = new();
     private readonly Border _shelfPage = new();
-    private readonly Grid _quotas = new();
+    private readonly QuotaDashboard _quotas;
     private readonly DeviceBatteryView _devices = new();
     private readonly FileShelf _shelf = new();
     private readonly TodoView _todo = new();
@@ -51,7 +51,7 @@ internal sealed class ExpandedTabs : DockPanel
     private readonly Dictionary<IslandPage, (Button Button, FrameworkElement Page)> _pages = new();
     private readonly WrapPanel _navigation = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly TextBlock _headerClock = Label("", 13, Muted);
-    private readonly List<(TextBlock Label, DateTimeOffset? Reset)> _resets = [];
+
     private IslandPage[] _enabled = [];
     private readonly TextBlock _title = Label("请在设置中启用音乐", 22);
     private readonly TextBlock _artist = Label("", 14, Muted);
@@ -93,7 +93,7 @@ internal sealed class ExpandedTabs : DockPanel
 
     public bool IsEditing => IsMouseCaptureWithin || IsEditingTodo || _todo.IsDatePickerOpen;
     public bool IsEditingTodo => _todo.HoldsKeyboard || _dashboard.Countdown.IsEditing || _calendar.IsEditing ||
-        _clipboard.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true || _tools.HoldsKeyboard;
+        _clipboard.IsEditing || _jira.HoldsKeyboard || _jiraTasks?.HoldsKeyboard == true || _tools.HoldsKeyboard || _quotas.Editing;
     public void ReleaseTodoEditorFocus(bool outsideWindow = false)
     {
         _todo.ReleaseEditorFocus(outsideWindow);
@@ -105,13 +105,14 @@ internal sealed class ExpandedTabs : DockPanel
             _jira.ReleaseKeyboard();
             _jiraTasks?.ReleaseKeyboard();
             _tools.ReleaseKeyboard();
+            _quotas.Release();
         }
     }
     private event Action<bool>? JiraTasksEditingChanged;
     public event Action<bool> TodoEditingChanged
     {
-        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _clipboard.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; _tools.EditingChanged += value; }
-        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _clipboard.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; _tools.EditingChanged -= value; }
+        add { _todo.EditingChanged += value; _dashboard.Countdown.EditingChanged += value; _calendar.EditingChanged += value; _clipboard.EditingChanged += value; _jira.EditingChanged += value; JiraTasksEditingChanged += value; _quotas.EditingChanged += value; _tools.EditingChanged += value; }
+        remove { _todo.EditingChanged -= value; _dashboard.Countdown.EditingChanged -= value; _calendar.EditingChanged -= value; _clipboard.EditingChanged -= value; _jira.EditingChanged -= value; JiraTasksEditingChanged -= value; _quotas.EditingChanged -= value; _tools.EditingChanged -= value; }
     }
     public event Action? CompactLyricsToggled;
     public event Action TodoItemsChanged
@@ -142,7 +143,7 @@ internal sealed class ExpandedTabs : DockPanel
     public ExpandedTabs(Action openSettings, Action? refreshQuota, Action? openCalendarSettings = null)
     {
         _dashboard = new IslandHome(() => OpenHomeTile(IslandPage.Todo), () => OpenHomeTile(IslandPage.Overview),
-            () => OpenHomeTile(IslandPage.Devices));
+            () => OpenHomeTile(IslandPage.Devices), () => SelectPage(IslandPage.JiraTasks));
         _calendar = new CalendarAgenda(day => ActivityPanel.Options.Todo ? _todo.ItemsOn(day) : [],
             day => ActivityPanel.Options.Todo && _todo.HasVisibleTodo(day),
             _todo.AddCalendarTodo, _todo.BuildCalendarTodoRow, openCalendarSettings ?? openSettings);
@@ -182,7 +183,8 @@ internal sealed class ExpandedTabs : DockPanel
         _shelfColumn.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
         _clipboardPage.Children.Add(_shelfColumn);
         AddPage(IslandPage.Clipboard, _clipboardPage);
-        AddPage(IslandPage.Quota, _quotas);
+        _quotas = new QuotaDashboard(() => refreshQuota?.Invoke(), () => QuotaDashboard.AddAccount?.Invoke());
+        AddPage(IslandPage.Quota, new ScrollViewer { Content = _quotas, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         AddPage(IslandPage.Agent, new StackPanel { Children = { Activity.QuotaSummary, Activity.Sessions } });
         AddPage(IslandPage.Devices, _devices);
         AddPage(IslandPage.Shelf, _shelfPage);
@@ -411,7 +413,6 @@ internal sealed class ExpandedTabs : DockPanel
         _timer.Tick += (_, _) => RefreshVisiblePage();
         Loaded += (_, _) => UpdateTimer();
         Unloaded += (_, _) => _timer.Stop();
-        _quotas.Children.Add(Label("请在设置中添加额度账号", 13, Muted));
         ApplyPreferences(_preferences);
     }
 
@@ -648,6 +649,13 @@ internal sealed class ExpandedTabs : DockPanel
 
     private void SelectPage(IslandPage key)
     {
+        // Allow a direct visit without changing the user's saved tab selection.
+        if (!_enabled.Contains(IslandPage.JiraTasks))
+        {
+            var tab = _pages[IslandPage.JiraTasks].Button;
+            if (key == IslandPage.JiraTasks && !_navigation.Children.Contains(tab)) _navigation.Children.Add(tab);
+            else if (key != IslandPage.JiraTasks) _navigation.Children.Remove(tab);
+        }
         bool wasWebPage = IsWebPage;
         bool wasCalendarPage = IsCalendarPage;
         if (key != IslandPage.Todo) _todo.CancelEditing();
@@ -655,6 +663,7 @@ internal sealed class ExpandedTabs : DockPanel
         if (key != IslandPage.Calendar) _calendar.CancelEdit();
         if (key != IslandPage.Jira) _jira.ReleaseKeyboard();
         if (key != IslandPage.Tools) _tools.ReleaseKeyboard();
+        if (key != IslandPage.Quota) _quotas.Release();
         if (key != IslandPage.JiraTasks) _jiraTasks?.ReleaseKeyboard();
         else if (_jiraTasks is null || _jiraTasksFieldsChanged)
         {
@@ -757,109 +766,7 @@ internal sealed class ExpandedTabs : DockPanel
     {
         Activity.SetQuotaSummary(snapshot, _preferences);
         _quotaSnapshot = snapshot;
-        _quotas.Children.Clear();
-        _resets.Clear();
-        if (snapshot.Accounts.Count == 0)
-        {
-            _quotas.Children.Add(Label("请在设置中添加额度账号", 13, Muted));
-            return;
-        }
-        var rows = new StackPanel();
-        foreach (var account in snapshot.Accounts)
-        {
-            var heading = Label(account.Name, 19);
-            heading.FontWeight = FontWeights.SemiBold;
-            var accountHeader = new StackPanel { Orientation = Orientation.Horizontal, Children = { heading } };
-            string? plan = account.Details.FirstOrDefault(detail => detail.StartsWith("套餐 ", StringComparison.Ordinal));
-            if (plan is not null)
-            {
-                var pill = new Border { CornerRadius = new CornerRadius(5), Margin = new Thickness(8, 0, 0, 0),
-                    Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Center, Child = Label(plan[3..], 11, Muted) };
-                pill.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
-                accountHeader.Children.Add(pill);
-            }
-            rows.Children.Add(accountHeader);
-            var columns = new System.Windows.Controls.Primitives.UniformGrid { Columns = 1, Margin = new Thickness(0, 7, 0, 4) };
-            columns.SizeChanged += (_, e) =>
-                columns.Columns = Math.Clamp((int)(e.NewSize.Width / 255), 1, Math.Clamp(columns.Children.Count, 1, 3));
-            foreach (var quota in account.Metrics ?? [])
-            {
-                var value = QuotaDisplay.Value(quota.Used, _preferences.ShowRemaining);
-                var column = new StackPanel { Margin = new Thickness(0, 0, 22, 12) };
-                column.Children.Add(Label(quota.Label, 13, Muted));
-                var metric = new DockPanel { Margin = new Thickness(0, 4, 0, 5) };
-                var reset = Label(QuotaDisplay.ResetCountdown(quota.Reset, DateTimeOffset.UtcNow), 11, Muted);
-                reset.VerticalAlignment = VerticalAlignment.Bottom;
-                _resets.Add((reset, quota.Reset));
-                if (account.Service != "Codex")
-                {
-                    reset.Margin = new Thickness(4, 0, 0, 3);
-                    DockPanel.SetDock(reset, Dock.Right);
-                    metric.Children.Add(reset);
-                }
-                var amount = Label(value is { } number ? $"{number:0.#}%" : "—", 29);
-                amount.FontWeight = FontWeights.SemiBold;
-                var unit = Label(value is null ? "未知" : _preferences.ShowRemaining ? "剩余" : "已用", 11, Muted);
-                unit.Margin = new Thickness(4, 0, 0, 4);
-                unit.VerticalAlignment = VerticalAlignment.Bottom;
-                metric.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { amount, unit } });
-                column.Children.Add(metric);
-                if (value is { } known)
-                    AddQuotaChart(column, metric, known, account.Color, QuotaDisplay.Describe(value, _preferences.ShowRemaining));
-                if (account.Service == "Codex")
-                {
-                    var timing = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-                    if (quota.Reset is { } at)
-                    {
-                        var date = Label(QuotaDisplay.ResetDate(at, _preferences.Use24HourClock), 12);
-                        date.Margin = new Thickness(0, 0, 8, 0);
-                        timing.Children.Add(date);
-                    }
-                    timing.Children.Add(reset);
-                    column.Children.Add(timing);
-                }
-                columns.Children.Add(column);
-            }
-            foreach (var balance in account.Balances ?? [])
-            {
-                var column = new StackPanel { Margin = new Thickness(0, 0, 22, 12) };
-                column.Children.Add(Label($"{balance.Currency} API 余额", 13, Muted));
-                var amount = Label($"{balance.Amount:0.00####}", 25);
-                amount.FontWeight = FontWeights.SemiBold;
-                var metric = new DockPanel { Margin = new Thickness(0, 4, 0, 5), Children = { amount } };
-                column.Children.Add(metric);
-                AddQuotaChart(column, metric, balance.RemainingPercent, account.Color,
-                    $"{balance.Currency} {balance.Amount:0.00####} / {balance.Reference:0.00####}");
-                column.Children.Add(Label($"本机最高记录 {balance.Reference:0.00####} {balance.Currency}", 11, Muted));
-                columns.Children.Add(column);
-            }
-            if (columns.Children.Count > 0) rows.Children.Add(columns);
-            foreach (var detail in account.Details.Where(detail => detail != plan))
-                rows.Children.Add(Label(detail, 12, Muted));
-            var divider = new Border { Height = 1, Margin = new Thickness(0, 7, 6, 12) };
-            divider.SetResourceReference(Border.BackgroundProperty, IslandTheme.Edge);
-            rows.Children.Add(divider);
-        }
-        _quotas.Children.Add(new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
-    }
-
-    private void AddQuotaChart(StackPanel column, DockPanel metric, double value, string color, string description)
-    {
-        if (_preferences.ExpandedQuotaChart == QuotaChartStyle.Ring)
-        {
-            var ring = QuotaDisplay.MetricRing(value, color, description);
-            ring.Margin = new Thickness(0, 1, 8, 0);
-            DockPanel.SetDock(ring, Dock.Left);
-            metric.Children.Insert(0, ring);
-            return;
-        }
-        var bar = new ProgressBar { Height = 5, Maximum = 100, Value = Math.Clamp(value, 0, 100),
-            BorderThickness = new Thickness(0), ToolTip = description };
-        bar.SetResourceReference(StyleProperty, "QuotaProgress");
-        bar.SetResourceReference(ProgressBar.ForegroundProperty, IslandTheme.Account(color));
-        bar.SetResourceReference(ProgressBar.BackgroundProperty, IslandTheme.Edge);
-        column.Children.Add(bar);
+        QuotaDashboard.Publish(snapshot, _preferences);
     }
 
     public void SetMedia(IslandEvent message)
@@ -935,8 +842,7 @@ internal sealed class ExpandedTabs : DockPanel
         _headerClock.Text = currentTime.ToString(clockFormat, CultureInfo.GetCultureInfo("zh-CN"));
         if (_selectedPage == IslandPage.Quota)
         {
-            var now = DateTimeOffset.UtcNow;
-            foreach (var (label, reset) in _resets) label.Text = QuotaDisplay.ResetCountdown(reset, now);
+            _quotas.Tick();
         }
         if (!ReferenceEquals(_page.Child, _music))
         {
