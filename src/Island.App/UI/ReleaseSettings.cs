@@ -24,6 +24,7 @@ internal sealed class ReleaseSettings : StackPanel
     private const string ReleasesPage = "https://gitlab.hd123.com/jianglai/island/-/releases";
     private const string GitLabApi = "https://gitlab.hd123.com/api/v4/projects/4345";
     private const string GitLabTokenFile = "gitlab-update-token.bin";
+    internal static string? ReadGitLabToken() => LocalDataStore.ReadProtected<string>(GitLabTokenFile);
     private const string LegacyReleasesPage = "https://github.com/Myjianglai/WindowsIsland/releases";
     private static readonly Version Current = new(typeof(ReleaseSettings).Assembly.GetName().Version!.ToString(3));
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });

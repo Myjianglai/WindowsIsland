@@ -13,6 +13,15 @@ internal static class SettingsIcons
     // Lucide 8e3f283942b76e31d97515695d2cc250db1f2fa4, converted from the upstream SVGs. See Licenses/Lucide.txt.
     private static readonly Dictionary<string, string> Paths = new()
     {
+        ["folder-open"] = "M3 18V5Q3 3 5 3H9L12 6H19Q21 6 21 8V9 M3 18L6 11H22L19 19Q18.5 21 17 21H5Q2 21 3 18Z",
+        ["activity"] = "M2 12H7L10 4L14 20L17 12H22",
+        ["restart"] = "M3 10A9 9 0 1 1 4 17 M3 4V10H9",
+        ["trash"] = "M3 6H21 M9 6V3H15V6 M5 6L6 21H18L19 6 M10 10V17 M14 10V17",
+        ["upload"] = "M12 16V3 M7 8L12 3L17 8 M3 15V19Q3 21 5 21H19Q21 21 21 19V15",
+        ["check"] = "M4 13L9 18L20 6",
+        ["puzzle"] = "M3 5 H8 A3 3 0 1 1 14 5 H19 V10 A3 3 0 1 1 19 16 V21 H14 A3 3 0 1 0 8 21 H3 V16 A3 3 0 1 0 3 10 Z",
+        ["store"] = "M3 10 L5 4 H19 L21 10 A3 3 0 0 1 15 10 A3 3 0 0 1 9 10 A3 3 0 0 1 3 10 M4 13 V21 H20 V13 M10 21 V16 H14 V21",
+        ["cloud-sun"] = "M13 12 A4 4 0 1 0 6 9 M10 1 V3 M3 3 L4.5 4.5 M17 3 L15.5 4.5 M17 9 H20 M1 9 H3 M7 21 A3.5 3.5 0 1 1 8 14 A5 5 0 0 1 18 14 A3.5 3.5 0 0 1 18 21 Z",
         ["bell"] = "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21a2 2 0 0 0 4 0",
         ["compass"] = "M 2.0,12.0 A 10.0,10.0 0 1 0 22.0,12.0 A 10.0,10.0 0 1 0 2.0,12.0 Z M 0,0 m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z",
         ["settings-2"] = "M14 17H5 M19 7h-9 M 14.0,17.0 A 3.0,3.0 0 1 0 20.0,17.0 A 3.0,3.0 0 1 0 14.0,17.0 Z M 4.0,7.0 A 3.0,3.0 0 1 0 10.0,7.0 A 3.0,3.0 0 1 0 4.0,7.0 Z",

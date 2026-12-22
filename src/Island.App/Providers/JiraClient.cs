@@ -23,6 +23,28 @@ internal sealed record JiraCredentials(string Username, string Password)
 
 internal sealed record JiraOption(string Id, string Label)
 {
+    public string Initials()
+    {
+        var name = Label.Split(" (")[0].Trim();
+        var parts = name.Split([' ', '.', '_', '-'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length > 1) return $"{parts[0][0]}{parts[^1][0]}".ToUpperInvariant();
+        // GB2312 一级汉字按拼音排列，用各音节首字母的起始区位码生成头像。
+        if (name.Length >= 2 && name[0] >= '\u4e00' && System.Text.CodePagesEncodingProvider.Instance.GetEncoding(936) is { } gb)
+        {
+            int[] starts = [1601,1637,1833,2078,2274,2302,2433,2594,2787,3106,3212,3472,3635,3722,3730,3858,4027,4086,4390,4558,4684,4925,5249];
+            string result = "";
+            foreach (char c in name[..2])
+            {
+                var bytes = gb.GetBytes(c.ToString());
+                if (bytes.Length != 2 || bytes[1] < 161) break;
+                int code = (bytes[0] - 160) * 100 + bytes[1] - 160;
+                if (code < 1601 || code > 5589) break;
+                result += "ABCDEFGHJKLMNOPQRSTWXYZ"[Array.FindLastIndex(starts, start => code >= start)];
+            }
+            if (result.Length == 2) return result;
+        }
+        return Id[..Math.Min(Id.Length,2)].ToUpperInvariant();
+    }
     public override string ToString() => Label;
 }
 
@@ -39,6 +61,11 @@ internal sealed class JiraClient
     {
         BaseAddress = new Uri(Site + "/"), Timeout = TimeSpan.FromSeconds(25)
     };
+    // The database field is only available in Jira's full HTML creation page.
+    private static readonly HttpClient ProductHttp = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+    }) { BaseAddress = Http.BaseAddress, Timeout = TimeSpan.FromSeconds(90) };
     private readonly JiraCredentials _credentials;
     private readonly HttpClient _http;
 
@@ -63,7 +90,26 @@ internal sealed class JiraClient
 
     public async Task<JiraTaskPage> SearchTasks(JiraTaskFilter filter, int startAt, int pageSize)
     {
-        return await SearchTasks(filter.ToJql(),startAt,pageSize,filter.ExtraColumns);
+        return await SearchTasks(await TaskJql(filter),startAt,pageSize,filter.ExtraColumns);
+    }
+
+    public async Task<string> TaskJql(JiraTaskFilter filter, CancellationToken cancellation = default)
+    {
+        var statuses = await ResolveStatuses(filter.Status, cancellation);
+        return (filter with { Status = statuses }).ToJql();
+    }
+
+    private async Task<string[]> ResolveStatuses(string[] selected, CancellationToken cancellation)
+    {
+        if (selected.Length == 0) return [];
+        // Jira can display several workflow statuses under one translated name.
+        // Keep explicit IDs and JQL aliases (e.g. Closed) that aren't display names.
+        var catalog = await Send(HttpMethod.Get, Api + "status", cancellation: cancellation);
+        if (catalog is not JsonArray) throw new InvalidOperationException("Jira 未返回有效的状态列表。");
+        var ids = Items(catalog).Where(item => Text(item["id"]).Length > 0)
+            .ToLookup(item => Text(item["name"]), item => Text(item["id"]), StringComparer.OrdinalIgnoreCase);
+        return selected.SelectMany(name => ids[name].DefaultIfEmpty(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public async Task<JiraTaskPage> SearchTasks(string jql,int startAt,int pageSize,string[]? extraColumns=null)
@@ -278,6 +324,7 @@ internal sealed class JiraClient
             vulnerability = fields[0].Id;
         }
 
+        statuses = await ResolveStatuses(statuses, cancellation);
         string person = JiraTaskFilter.Quote(username);
         string start = JiraTaskFilter.Quote(from.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
         string end = JiraTaskFilter.Quote(to.AddDays(1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
@@ -370,6 +417,12 @@ internal sealed class JiraClient
     public Task<JiraOption[]> TaskVersions(string project) =>
         TaskFilterOptions($"project/{Uri.EscapeDataString(project)}/versions");
 
+    public async Task<JiraOption[]> CreateVersions(string project, CancellationToken cancellation)
+    {
+        var values = await Send(HttpMethod.Get, Api + $"project/{Uri.EscapeDataString(project)}/versions", cancellation:cancellation);
+        return Items(values).Select(v => new JiraOption(Text(v["id"]),Text(v["name"]))).ToArray();
+    }
+
     public async Task<JiraOption[]> TaskUsers(string field, string query)
     {
         var result = await Send(HttpMethod.Get,
@@ -378,12 +431,23 @@ internal sealed class JiraClient
             $"{Text(user["displayName"])} ({Text(user["name"])})")).ToArray();
     }
 
-    public async Task<JsonNode> Metadata(string project, string type)
+    internal static readonly string[] SubtaskTypes = ["Sub-开发", "Sub-测试", "Sub-Bug", "子任务"];
+    internal static bool IsSubtaskType(string? type) => type is not null && SubtaskTypes.Contains(type);
+
+    public async Task<JsonNode> Metadata(string project, string type, CancellationToken cancellation = default)
     {
         bool bug = type == "Bug";
-        string typeFilter = bug ? "" : $"&issuetypeNames={Uri.EscapeDataString(type)}";
-        var result = await Send(HttpMethod.Get, Api + $"issue/createmeta?projectKeys={Uri.EscapeDataString(project)}{typeFilter}&expand=projects.issuetypes.fields");
+        bool subtask = IsSubtaskType(type);
+        string typeFilter = bug || subtask ? "" : $"&issuetypeNames={Uri.EscapeDataString(type)}";
+        var result = await Send(HttpMethod.Get, Api + $"issue/createmeta?projectKeys={Uri.EscapeDataString(project)}{typeFilter}&expand=projects.issuetypes.fields", cancellation: cancellation);
         var types = Items(Items(result["projects"]).FirstOrDefault()?["issuetypes"]);
+        if (subtask)
+        {
+            return types.FirstOrDefault(item => item["subtask"]?.GetValue<bool>() == true &&
+                (Text(item["name"]).Equals(type, StringComparison.OrdinalIgnoreCase) ||
+                 (type == "子任务" && Text(item["name"]).Equals("Sub-task", StringComparison.OrdinalIgnoreCase))))
+                ?? throw new InvalidOperationException($"项目 {project} 不支持创建「{type}」或当前账号没有权限。");
+        }
         return (bug
             ? types.Where(item => item["subtask"]?.GetValue<bool>() != true)
                 .OrderBy(item => !Text(item["name"]).Equals("Bug", StringComparison.OrdinalIgnoreCase))
@@ -393,22 +457,68 @@ internal sealed class JiraClient
             ?? throw new InvalidOperationException("该项目或任务类型不可创建，请检查 Jira 权限。");
     }
 
-    public async Task<string[]> StandardProducts(string projectId, string typeId)
+    private sealed record ProductOptions(DateTimeOffset SavedAt, string[] Names);
+
+    public async Task<string[]> StandardProducts(string projectId, string typeId, CancellationToken cancellation = default,
+        bool useCache = false)
     {
+        var key = $"{_credentials.Username.ToUpperInvariant()}:{projectId}:{typeId}";
+        var file = "jira-products-" + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key))) + ".bin";
+        if (useCache)
+        {
+            try
+            {
+                var cached = LocalDataStore.ReadProtected<ProductOptions>(file);
+                if (cached is { Names.Length: > 0 } && DateTimeOffset.UtcNow - cached.SavedAt < TimeSpan.FromHours(12))
+                    return cached.Names;
+            }
+            catch (Exception ex) when (CacheError(ex)) { /* Refresh unreadable local data from Jira. */ }
+        }
         const string field = "validvaluescustomfield_19100";
         var path = $"secure/CreateIssueDetails!init.jspa?pid={Uri.EscapeDataString(projectId)}&issuetype={Uri.EscapeDataString(typeId)}";
         using var request = AuthorizedRequest(HttpMethod.Get, path);
         request.Headers.Accept.ParseAdd("text/html");
-        using var response = await _http.SendAsync(request);
+        var http = ReferenceEquals(_http, Http) ? ProductHttp : _http;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(http.Timeout);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         response.EnsureSuccessStatusCode();
-        string html = await response.Content.ReadAsStringAsync();
-        var select = Regex.Match(html, $"""<select\b[^>]*\bid\s*=\s*["']{field}["'][^>]*>(?<options>.*?)</select>""",
-            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        // Stop after the product list. The rest of the Jira form can be several MB.
+        using var reader = new System.IO.StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token));
+        var html = new System.Text.StringBuilder();
+        var buffer = new char[16384];
+        var select = Match.Empty;
+        int count;
+        const string close = "</select>";
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), timeout.Token)) > 0)
+        {
+            int start = Math.Max(0, html.Length - close.Length);
+            html.Append(buffer, 0, count);
+            string tail = html.ToString(start, html.Length - start);
+            int end = tail.LastIndexOf(close, StringComparison.OrdinalIgnoreCase);
+            if (end < 0) continue;
+            int length = start + end + close.Length;
+            select = Regex.Match(html.ToString(0, length), $"""<select\b[^>]*\bid\s*=\s*["']{field}["'][^>]*>(?<options>.*?)</select>""",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (select.Success) break;
+            html.Remove(0, length);
+        }
         var options = Regex.Matches(select.Groups["options"].Value, """<option\b[^>]*>(?<name>.*?)</option>""",
             RegexOptions.IgnoreCase | RegexOptions.Singleline)
             .Select(match => WebUtility.HtmlDecode(match.Groups["name"].Value.Trim()))
             .Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
-        return options.Length > 0 ? options : throw new InvalidOperationException("Jira 网页没有返回标准产品选项，请重新读取。");
+        if (options.Length == 0) throw new InvalidOperationException("Jira 网页没有返回标准产品选项，请重新读取。");
+        cancellation.ThrowIfCancellationRequested();
+        if (ReferenceEquals(http, ProductHttp))
+        {
+            try { LocalDataStore.WriteProtected(file, new ProductOptions(DateTimeOffset.UtcNow, options)); }
+            catch (Exception ex) when (CacheError(ex)) { /* A cache failure must not hide valid options. */ }
+        }
+        return options;
+
+        static bool CacheError(Exception ex) => ex is System.IO.IOException or UnauthorizedAccessException
+            or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException;
     }
 
     public async Task<string> Create(Dictionary<string, object> fields)

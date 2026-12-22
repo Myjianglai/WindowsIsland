@@ -42,6 +42,8 @@ internal sealed class GeneralSettings : ScrollViewer
         var compact = Group("岛体外观");
         var display = Group("岛体显示");
         var expanded = Group("展开外观");
+        var homeCards = new HomeCardSettings(settings.HomeCards, QueueApply);
+        Group("主页卡片").Children.Add(homeCards);
         var behavior = Group("窗口行为");
         StackPanel Group(string name)
         {
@@ -376,6 +378,7 @@ internal sealed class GeneralSettings : ScrollViewer
                 Use24HourClock = clock.SelectedIndex == 1,
                 LyricsFolder = lyrics, NeteaseOnlineLyrics = autoLyrics.IsChecked == true,
                 GeneralOnlineLyrics = generalLyrics.IsChecked == true,
+                HomeCards = homeCards.Value,
                 Pages = pages.Select(page => new PagePreference(page, pageToggles[page].IsChecked == true)).ToArray(), NotchOrder = notchOrder.ToArray()
             };
             apply(next);

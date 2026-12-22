@@ -63,7 +63,8 @@ internal sealed class QuotaTrends
                 if (points.Count != 0 && points[^1].Time / 300 == t / 300)
                 {
                     if (points[^1].Value == value) return;
-                    points.RemoveAt(points.Count - 1);
+                    // Preserve intra-bucket top-ups and charges even when they cancel out.
+                    if (a.Service != "DeepSeek" || points[^1].Time == t) points.RemoveAt(points.Count - 1);
                 }
                 points.Add(new(t, value));
                 changed = true;

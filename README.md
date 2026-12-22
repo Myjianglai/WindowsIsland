@@ -6,6 +6,17 @@
 [快速开始](#快速开始) · [平台对比](#平台对比) · [工时使用指南](#工时使用指南) · [AI 报销指南](#ai-报销指南) · [平台使用说明](#平台使用说明) · [开发与发布](#开发与发布)
 
 
+## 灵动岛与插件手册
+
+| 读者 | 手册 | 内容 |
+| --- | --- | --- |
+| 使用者 | [灵动岛使用手册](docs/plugin-guide.md) | Windows 主程序与插件的安装、更新、卸载，天气设置和常见问题 |
+| 开发者 | 插件开发实战手册 · [GitLab](https://gitlab.hd123.com/jianglai/island-plugins/-/blob/main/docs/plugin-handbook.md) · [GitHub](https://github.com/Myjianglai/WindowsIsland-Plugins/blob/main/docs/plugin-handbook.md) | UI 设计、离线示例、天气联调、测试、打包和发版 |
+
+支持插件的 Windows 构建可从「设置 → 插件」进入市场或导入本地包。在线市场需要私有 GitLab 项目读取权限。已发布版本的功能以对应发布说明为准。
+
+[手册配图](images/plugins/) · [UI 设计图](ui-design/README.md) · [插件源码](https://github.com/Myjianglai/WindowsIsland-Plugins)
+
 ## 快速开始
 
 | 平台 | 安装与启动 | 常用入口 |

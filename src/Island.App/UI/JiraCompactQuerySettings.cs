@@ -24,7 +24,7 @@ internal sealed record JiraCompactQuerySettings(JiraHoursQuery Query, bool Rotat
         JiraSettlementSettings.NotifyChanged();
     }
 
-    public static FrameworkElement Build(string user)
+    public static FrameworkElement Build(string user, JiraLoadingPanel loading)
     {
         var saved = Load(user);
         var items = (saved?.Query.Items ?? []).ToList();
@@ -54,6 +54,7 @@ internal sealed record JiraCompactQuerySettings(JiraHoursQuery Query, bool Rotat
             {
                 var account = JiraCredentials.Load();
                 if (account?.Username != user) throw new InvalidOperationException("Jira 账号已切换，请重新打开设置。");
+                using var operation = loading.Begin("正在读取 Jira", "加载收藏过滤器");
                 var filters = await new JiraClient(account).FavouriteFilters();
                 favourites.ItemsSource = filters;
                 feedback.Text = filters.Length == 0 ? "Jira 没有可用的收藏过滤器。" : "选择收藏后，可导入到任一指标。";
@@ -139,6 +140,7 @@ internal sealed record JiraCompactQuerySettings(JiraHoursQuery Query, bool Rotat
                         if (account?.Username != user) throw new InvalidOperationException("Jira 账号已切换，请重新打开设置。");
                         string input = reference.Text.Trim();
                         if (input.Length == 0 && favourites.SelectedItem is JiraSavedFilter savedFilter) input = savedFilter.Id;
+                        using var operation = loading.Begin("正在导入过滤器", "读取 Jira 查询条件");
                         var filter = await new JiraClient(account).SavedFilter(input);
                         if (list.Children.Contains(card)) jql.Text = filter.Jql;
                     }
@@ -172,7 +174,12 @@ internal sealed record JiraCompactQuerySettings(JiraHoursQuery Query, bool Rotat
                 var query = new JiraHoursQuery("", "", items.Select(item => item with { Name = item.Name.Trim(), Jql = item.Jql.Trim() }).ToArray());
                 query.Validate();
                 var client = new JiraClient(account);
-                foreach (var item in query.Items!) await client.ValidateQuery(item.Jql, System.Threading.CancellationToken.None);
+                using var operation = loading.Begin("正在验证 Jira 查询", "检查指标配置");
+                foreach (var item in query.Items!)
+                {
+                    operation.Report($"验证「{item.Name}」");
+                    await client.ValidateQuery(item.Jql, System.Threading.CancellationToken.None);
+                }
                 if (JiraCredentials.Load()?.Username != user) throw new InvalidOperationException("Jira 账号已切换，请重新打开设置。");
                 new JiraCompactQuerySettings(query, rotate.IsChecked == true, new(badges)).Save(user);
                 feedback.Text = "已保存。在「收起样式 → 显示内容」关闭三段式月度工时后显示自定义指标。";

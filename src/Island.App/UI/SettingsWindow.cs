@@ -22,6 +22,7 @@ internal sealed class SettingsWindow : Window
     public Action? ShowMessageSettings { get; private set; }
     public Action? AddQuotaAccount { get; private set; }
     internal Action<Reimbursement.Target>? ShowClaimSettings { get; private set; }
+    internal Action<PluginItem>? ShowPluginSettings { get; private set; }
     public Action? ShowCalendarSettings { get; private set; }
     public event Action? ExitRequested;
     public event Action? OpenJiraCreateRequested;
@@ -231,7 +232,8 @@ internal sealed class SettingsWindow : Window
             Foreground = SettingsRows.Ink, Margin = new Thickness(0, 3, 0, 0) };
         var page = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch, Margin = new Thickness(26, 18, 18, 12) };
-        var titleContent = new StackPanel { Children = { breadcrumb, heading, _saveError } };
+        var plugins = new PluginSettingsPage();
+        var titleContent = new Grid { Children = { new StackPanel { Children = { breadcrumb, heading, _saveError } }, plugins.Actions } };
         var titleBar = new Border { BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(26, 16, 22, 14), Child = titleContent };
         var main = new DockPanel();
@@ -279,6 +281,7 @@ internal sealed class SettingsWindow : Window
                 foreach (var item in navigation) item.Button.Tag = item.Button == button ? "selected" : null;
                 breadcrumb.Text = parent is null ? "设置" : $"设置 / {parent}";
                 heading.Text = title;
+                plugins.Actions.Visibility = body == plugins ? Visibility.Visible : Visibility.Collapsed;
                 page.Content = body;
                 if (section is not null) general.ShowSection(section);
             };
@@ -294,10 +297,18 @@ internal sealed class SettingsWindow : Window
         AddPage("本地存储", "database", new ScrollViewer { Content = new StorageSettings(), VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, keywords: "保存位置 数据目录 清理 缓存 凭证 迁移");
         var appearance = AddPage("主题与配色", "palette", general, "外观", "主题 深色 浅色 皮肤 颜色 透明 圆角 材质 玻璃 闲置 预设");
         AddPage("收起样式", "panel-top", general, "岛体外观", "刘海 胶囊 形状 缩放 位置 Jira 工时 三段式");
+        AddPage("主页卡片", "layout-dashboard", general, "主页卡片", "首页 天气 卡片 排序 位置 隐藏");
         AddPage("展开外观", "layout-dashboard", general, "展开外观", "功能页 标签 排序 小红书");
         AddPage("显示器与时钟", "monitor", general, "岛体显示", "屏幕 时钟 时间 歌词");
         AddPage("展开与贴边", "mouse-pointer-2", general, "窗口行为", "窗口行为 置顶 全屏 避让 鼠标 任务栏 开合动画 展开 收起 弹簧 贴边 悬停 预览 节能 游戏");
         Category("功能", "grid-2x2");
+        var pluginPage = AddPage("插件", "puzzle", plugins, keywords: "插件 安装 卸载 天气 island 市场");
+        ShowPluginSettings = item =>
+        {
+            pluginPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            plugins.ConfigurePlugin(item);
+        };
+        plugins.OpenOverview = () => home.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var data = AddPage("数据源", "database", new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             keywords: "音乐 电量 系统监控");
         var todo = AddPage("待办", "list-todo", ActivityPanel.Settings("待办"), keywords: "日历 笔记 番茄钟 提醒");
@@ -342,15 +353,17 @@ internal sealed class SettingsWindow : Window
         jiraIcon.Margin = new Thickness(0, 0, 7, 0);
         Category("Jira", "", jiraIcon);
         AddPage("基础配置", "sliders-horizontal", JiraSettings.Build(), keywords: "Jira 用户名 密码 连接");
-        var openJiraCreate = JiraSettings.ActionButton("打开建单", "\uE8A5");
-        openJiraCreate.Click += (_, _) => OpenJiraCreateRequested?.Invoke();
-        AddPage("建单", "file-plus", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = new StackPanel { Children = { SettingsRows.Row("创建开发任务或子任务", openJiraCreate), new JiraFieldSettings(true) } } },
-            keywords: "Jira 新建 工单 字段 默认值");
+        var createLoading = new JiraLoadingPanel(settings: true);
+        AddPage("建单", "file-plus", createLoading.Wrap(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new StackPanel { Margin = new Thickness(0, 0, 10, 0), Children = {
+                JiraSettings.CreateHistorySettings(() => OpenJiraCreateRequested?.Invoke()),
+                new JiraFieldSettings(true, createLoading) } } }),
+            keywords: "Jira 新建 工单 字段 默认值 清理 上次记录 保留天数");
         var openJiraTasks = JiraSettings.ActionButton("打开任务列表", "\uE8A9");
         openJiraTasks.Click += (_, _) => OpenJiraTasksRequested?.Invoke();
-        AddPage("任务列表", "list-filter", new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = new StackPanel { Children = { SettingsRows.Row("查询 Jira 任务", openJiraTasks), new JiraFieldSettings(false) } } },
+        var listLoading = new JiraLoadingPanel(settings: true);
+        AddPage("任务列表", "list-filter", listLoading.Wrap(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new StackPanel { Children = { SettingsRows.Row("查询 Jira 任务", openJiraTasks), new JiraFieldSettings(false, listLoading) } } }),
             keywords: "Jira 搜索 筛选 开发人 工单 字段 默认值");
         navigationTarget = pinnedNavigation;
         category = null;
@@ -434,10 +447,16 @@ internal sealed class SettingsWindow : Window
             page.Margin = e.NewSize.Width >= 900 ? new Thickness(26, 18, 18, 12) : new Thickness(14, 14, 10, 10);
         };
         DockPanel.SetDock(rail, Dock.Left);
-        Content = new DockPanel
+        var shell = new DockPanel
         {
             Background = SettingsRows.Canvas,
             Children = { rail, main }
+        };
+        Content = new Grid { Children = { shell, plugins.Overlay } };
+        plugins.Overlay.IsVisibleChanged += (_, _) =>
+        {
+            shell.IsEnabled = !plugins.Overlay.IsVisible;
+            shell.Effect = plugins.Overlay.IsVisible ? new System.Windows.Media.Effects.BlurEffect { Radius = 8 } : null;
         };
         home.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += SystemThemeChanged;

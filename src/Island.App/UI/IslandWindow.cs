@@ -36,6 +36,7 @@ internal sealed partial class IslandWindow : Window
     private System.Windows.Rect _lastWingBounds;
     private DockEdge _lastWingEdge;
     private readonly ExpandedTabs _tabs;
+    private PluginItem? _openingWeather;
     private IntPtr _handle;
     private IntPtr _beforeTodoEditing;
     private bool _webKeyboard;
@@ -143,7 +144,8 @@ internal sealed partial class IslandWindow : Window
     }
     public bool IsAvoided => _avoided || _fullscreen;
 
-    public IslandWindow(Action openSettings, Action? refreshQuota = null, Action? openMessageSettings = null, Action? openCalendarSettings = null)
+    public IslandWindow(Action openSettings, Action? refreshQuota = null, Action? openMessageSettings = null, Action? openCalendarSettings = null,
+        Action<PluginItem>? openPluginSettings = null)
     {
         Title = "Windows 灵动岛";
         Width = BaseWidth;
@@ -167,8 +169,9 @@ internal sealed partial class IslandWindow : Window
         {
             refreshQuota?.Invoke();
             _ = RefreshSettlementAsync(manual: true);
-        }, openCalendarSettings);
+        }, openCalendarSettings, openPluginSettings);
         _tabs.Activity.OpenMessageSettings = openMessageSettings ?? openSettings;
+        PluginCatalog.Current.Changed += RefreshCompact;
         _tabs.Activity.MessageDetailsChanged += () =>
         {
             _compactMessage = _tabs.Activity.CompactMessage;
@@ -256,17 +259,25 @@ internal sealed partial class IslandWindow : Window
         _surface.PreviewDragOver += (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            e.Effects = _tabs.HasShelf && !_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview)
+            bool plugin = e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files &&
+                files[0].EndsWith(".island", StringComparison.OrdinalIgnoreCase);
+            e.Effects = (plugin || _tabs.HasShelf) && !_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview)
                 ? e.AllowedEffects & DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
         _surface.PreviewDrop += (_, e) =>
         {
-            if (_tabs.HasShelf && !_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview) &&
+            if (!_avoided && _state is not (IslandState.Banner or IslandState.MessagePreview) &&
                 e.Data.GetData(DataFormats.FileDrop) is string[] paths)
             {
-                _tabs.AcceptFiles(paths);
-                IslandClicked?.Invoke();
+                if (paths.Length == 1 && paths[0].EndsWith(".island", StringComparison.OrdinalIgnoreCase))
+                    Dispatcher.InvokeAsync(() => PluginCards.Import(paths[0]));
+                else if (_tabs.HasShelf)
+                {
+                    _tabs.AcceptFiles(paths);
+                    IslandClicked?.Invoke();
+                }
+                else return;
                 e.Effects = e.AllowedEffects & DragDropEffects.Copy;
                 e.Handled = true;
             }
@@ -287,6 +298,8 @@ internal sealed partial class IslandWindow : Window
         _surface.PreviewMouseWheel += (_,e) =>
         {
             if (_state!=IslandState.Expanded || _preferences.Interaction is not { } cfg || e.Delta==0) return;
+            if (Keyboard.Modifiers == ModifierKeys.None && e.OriginalSource is DependencyObject target &&
+                WeatherPanel.OverForecastList(target)) return;
             bool match=cfg.Modifier switch
             {
                 "Alt"=>Keyboard.Modifiers==ModifierKeys.Alt,"Shift"=>Keyboard.Modifiers==ModifierKeys.Shift,
@@ -308,6 +321,7 @@ internal sealed partial class IslandWindow : Window
         Closed += (_, _) =>
         {
             JiraSettlementSettings.Changed -= InvalidateSettlement;
+            PluginCatalog.Current.Changed -= RefreshCompact;
             _settlementLifetime.Cancel();
             _tabs.StopWorkTimers();
             _messageBanner.IsOpen = false;
@@ -561,7 +575,11 @@ internal sealed partial class IslandWindow : Window
         if (visualState == IslandState.Expanded && previousState == IslandState.Compact)
         {
             _selectingOpeningPage = true;
-            try { _tabs.SelectOpeningPage(); }
+            try
+            {
+                if (_openingWeather != null) _tabs.OpenWeather(_openingWeather);
+                else _tabs.SelectOpeningPage();
+            }
             finally { _selectingOpeningPage = false; }
         }
         bool returnToTaskbar = visualState == IslandState.Compact && (previousState != IslandState.Compact || completed is not null);
@@ -935,6 +953,24 @@ internal sealed partial class IslandWindow : Window
                 if (groups.TryGetValue(item, out var group))
                     content.Children.Add(group);
             }
+        }
+        if (PluginCatalog.Current.CompactItem is { } weather && WeatherCard.From(weather) is { } card)
+        {
+            content.Children.Insert(0, WeatherPanel.Compact(weather, card, () =>
+            {
+                _openingWeather = weather;
+                try { IslandClicked?.Invoke(); }
+                finally { _openingWeather = null; }
+            }));
+        }
+        else if (PluginCatalog.Current.CompactItem is { } plugin)
+        {
+            var view = plugin.State.View!;
+            var label = ExpandedTabs.Label(view.Compact + (plugin.Error == null ? "" : " *"), 12, IslandTheme.Accent);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Margin = new Thickness(6, 0, 6, 0);
+            label.ToolTip = $"{view.Title} · {plugin.State.Updated:MM-dd HH:mm} {plugin.Error}";
+            content.Children.Insert(0, label);
         }
         if (_tabs.Activity.UnreadCount is > 0 and int unread)
         {

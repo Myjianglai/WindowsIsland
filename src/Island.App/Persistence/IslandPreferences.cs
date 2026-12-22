@@ -98,6 +98,7 @@ internal sealed record IslandPreferences
     public string LyricsFolder { get; init; } = "";
     public bool NeteaseOnlineLyrics { get; init; }
     public bool GeneralOnlineLyrics { get; init; }
+    public HomeCardPreference[] HomeCards { get; init; } = HomeLayout.Normalize(null);
     public PagePreference[] Pages { get; init; } =
         Enum.GetValues<IslandPage>().OrderBy(page => page != IslandPage.Home).Select(DefaultPage).ToArray();
 
@@ -171,6 +172,7 @@ internal sealed record IslandPreferences
                 .Concat(Enum.GetValues<NotchItem>()).Distinct().ToArray(),
             Scale = Math.Clamp(Scale, 80, 140),
             Position = Math.Clamp(Position, 0, 100),
+            HomeCards = HomeLayout.Normalize(HomeCards),
             Pages = pages.ToArray(),
             AvoidApps = (AvoidApps ?? []).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray(),
             LyricsFolder = LyricsFolder ?? ""

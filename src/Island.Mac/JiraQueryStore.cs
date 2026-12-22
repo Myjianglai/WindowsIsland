@@ -26,6 +26,12 @@ internal sealed record JiraCompactDisplay(bool Rotate=false,Dictionary<string,bo
 }
 internal static class JiraQueryStore
 {
+    public static string[] MonthlyStatuses(string user) => Read<string[]>(File(user,"monthly-statuses")) ?? MonthlyWorkStandard.DefaultStatuses;
+    public static void SaveMonthlyStatuses(string user,string[]? statuses) => LocalDataStore.WriteProtected(File(user,"monthly-statuses"),statuses);
+    public static decimal DailyHours(string user,string person) => Read<decimal?>(File(user+"|"+person,"daily")) ?? 8m;
+    public static void SaveDailyHours(string user,string person,decimal hours) => LocalDataStore.WriteProtected(File(user+"|"+person,"daily"),hours);
+    public static MonthlyTotalRule[] MonthlyRules(string user) => Read<MonthlyTotalRule[]>(File(user,"monthly-rules")) ?? [MonthlyTotalRule.Default];
+    public static void SaveMonthlyRules(string user,MonthlyTotalRule[] rules) => LocalDataStore.WriteProtected(File(user,"monthly-rules"),rules);
     private static string File(string user,string kind) => "jira-queries/"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(user.Trim().ToLowerInvariant()))).ToLowerInvariant()+"-"+kind+".json";
     public static JiraSettlementOptions Settlement(string user)=>Read<JiraSettlementOptions>(File(user,"settlement"))??new();
     public static decimal RestDays(string user,JiraSettlementPeriod period)=>Read<decimal?>(File(user,"rest-"+period.Key))??0;

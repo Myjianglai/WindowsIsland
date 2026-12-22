@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -59,15 +60,18 @@ internal sealed class IslandHome : Viewbox
     private TimeSpan _focusLeft = TimeSpan.FromMinutes(25);
     private HomeHabits _state = Load();
 
-    public IslandHome(Action openTodo, Action openSystem, Action openDevices, Action openJira)
+    private readonly Grid _board = new() { Height = 310 };
+    private readonly Dictionary<HomeCard, Border> _tiles = new();
+    private readonly Action<PluginItem> _openWeather;
+    private HomeSlot[]? _layout;
+
+    public IslandHome(Action openTodo, Action openSystem, Action openDevices, Action openJira, Action<PluginItem> openWeather)
     {
         Stretch = Stretch.Uniform;
         StretchDirection = StretchDirection.DownOnly;
-        var board = new Grid { Width = BoardWidth, Height = 310 };
-        board.RowDefinitions.Add(new RowDefinition());
-        board.RowDefinitions.Add(new RowDefinition());
-        board.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-        for (int i = 0; i < 4; i++) board.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _openWeather = openWeather;
+        _board.RowDefinitions.Add(new RowDefinition());
+        _board.RowDefinitions.Add(new RowDefinition());
 
         var clock = new DockPanel();
         var note = ExpandedTabs.MakeFlatButton("");
@@ -85,13 +89,14 @@ internal sealed class IslandHome : Viewbox
         clock.Children.Add(note);
         clock.Children.Add(claims);
         clock.Children.Add(Stack(_date, _clock));
-        var large = Tile(clock);
-        Grid.SetRowSpan(large, 2);
-        board.Children.Add(large);
+        Add(HomeCard.Clock, Tile(clock));
+        var weather = Tile(new Grid());
+        weather.Padding = new Thickness(0);
+        Add(HomeCard.Weather, weather);
 
-        Add(0, 1, Card("▦", "系统状态", new UniformGrid { Columns = 2,
+        Add(HomeCard.System, Card("▦", "系统状态", new UniformGrid { Columns = 2,
             Children = { Meter("CPU", _cpuValue, _cpu), Meter("内存", _memoryValue, _memory) } }, openSystem));
-        Add(0, 2, Tile(Countdown));
+        Add(HomeCard.Countdown, Tile(Countdown));
         var focusRing = new Grid { Width = 105, Height = 105, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center };
         focusRing.Children.Add(new Viewbox { Child = new Grid { Width = 43, Height = 43, Children =
@@ -120,14 +125,14 @@ internal sealed class IslandHome : Viewbox
             }
             Tick(now.LocalDateTime, _use24Hours, _currentTodo);
         };
-        Add(0, 3, Tile(focusRing));
+        Add(HomeCard.Focus, Tile(focusRing));
         _yearHeading.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
         _yearLeft.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Muted);
-        Add(0, 4, Tile(Stack(_yearHeading, _year, _yearSegments, _yearLeft)));
-        Add(1, 1, Card("▰", "电池", Stack(_battery, _batteryBar, _power), openDevices));
+        Add(HomeCard.Year, Tile(Stack(_yearHeading, _year, _yearSegments, _yearLeft)));
+        Add(HomeCard.Battery, Card("▰", "电池", Stack(_battery, _batteryBar, _power), openDevices));
         var graph = new Canvas { Width = 111, Height = 26, Margin = new Thickness(0, 5, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         graph.Children.Add(_trend);
-        Add(1, 2, Card("⌁", "网速", Stack(_down, _up, graph)));
+        Add(HomeCard.Network, Card("⌁", "网速", Stack(_down, _up, graph)));
         var jira = ExpandedTabs.MakeFlatButton("");
         jira.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         jira.Cursor = System.Windows.Input.Cursors.Hand;
@@ -139,7 +144,7 @@ internal sealed class IslandHome : Viewbox
         jira.Margin = new Thickness(0);
         jira.Padding = _jiraTile.Padding;
         _jiraTile.Padding = new Thickness(0);
-        Add(1, 3, _jiraTile);
+        Add(HomeCard.Jira, _jiraTile);
         ShowHours(JiraHomeHours.Create(null, null, JiraSettlementPeriod.At(DateTime.Now), 0, null, false));
         var water = ExpandedTabs.MakeFlatButton("＋");
         RoundButton(water, "#254452", "#78D5F3");
@@ -182,16 +187,45 @@ internal sealed class IslandHome : Viewbox
             Child = _waterFill, Margin = new Thickness(0, 0, 8, 0) };
         var waterControls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0),
             Children = { glass, Stack(water, _waterMinus) } };
-        Add(1, 4, Tile(Stack(StatusHeader("♧  喝水", goal), waterControls)));
-        Child = board;
+        Add(HomeCard.Water, Tile(Stack(StatusHeader("♧  喝水", goal), waterControls)));
+        Child = _board;
         Update(null);
         Tick(DateTime.Now, true, null);
 
-        void Add(int row, int column, Border tile)
+        void Add(HomeCard id, Border tile)
         {
-            Grid.SetRow(tile, row);
-            Grid.SetColumn(tile, column);
-            board.Children.Add(tile);
+            _tiles.Add(id, tile);
+            _board.Children.Add(tile);
+        }
+    }
+
+    internal void ArrangeCards(HomeCardPreference[] preferences)
+    {
+        var weather = PluginCatalog.Current.Active.FirstOrDefault(item => WeatherCity.Supports(item.Info));
+        var layout = HomeLayout.Arrange(preferences, weather != null);
+        _tiles[HomeCard.Weather].Child = weather != null && layout.Any(x => x.Card == HomeCard.Weather)
+            ? WeatherHomeCard.Build(weather, _openWeather) : null;
+        if (_layout != null && _layout.SequenceEqual(layout)) return;
+        _layout = layout;
+        if (layout.Length == 0)
+        {
+            Child = ExpandedTabs.Label("在「设置 → 主页卡片」中选择要显示的内容", 15, IslandTheme.Muted);
+            return;
+        }
+        if (Child != _board) Child = _board;
+        int columns = layout.Max(x => x.Column + x.Width);
+        _board.Width = BoardWidth;
+        _board.ColumnDefinitions.Clear();
+        for (int i = 0; i < columns; i++) _board.ColumnDefinitions.Add(new ColumnDefinition());
+        foreach (var (card, tile) in _tiles)
+            tile.Visibility = layout.Any(x => x.Card == card) ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var slot in layout)
+        {
+            var tile = _tiles[slot.Card];
+            Grid.SetColumn(tile, slot.Column);
+            Grid.SetRow(tile, slot.Row);
+            Grid.SetColumnSpan(tile, slot.Width);
+            Grid.SetRowSpan(tile, slot.Height);
         }
     }
 
@@ -307,6 +341,7 @@ internal sealed class IslandHome : Viewbox
         if (open is null) return Tile(column);
         var button = ExpandedTabs.MakeFlatButton("");
         button.Content = column;
+        button.Padding = button.Margin = new Thickness(0);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Click += (_, _) => open();
         System.Windows.Automation.AutomationProperties.SetName(button, title);

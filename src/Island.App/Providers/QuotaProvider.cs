@@ -95,7 +95,7 @@ internal sealed class QuotaProvider(QuotaAccountStore store) : IIslandProvider
                     _metrics[result.Account.Id] = metrics;
                 }
             }
-            var snapshot = balanceHistory.AttachReference(new QuotaSnapshot(ClaudeModelUsage.Attach(results.Select(result => result.Status).ToArray(),tokens)));
+            var snapshot = balanceHistory.AttachReference(new QuotaSnapshot(DeepSeekUsage.Attach(results.Select(result => result.Status).ToArray(),tokens)));
             var fingerprint = JsonSerializer.Serialize(snapshot);
             if (fingerprint != lastFingerprint || sampleSlot != now.ToUnixTimeSeconds() / 300)
             {

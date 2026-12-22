@@ -205,6 +205,121 @@
     </Setter>
   </Style>
   <Style TargetType="Button" BasedOn="{StaticResource SettingsAction}" />
+  <!-- Keep plugin controls local to the settings page and its detached context menus. -->
+  <Style x:Key="PluginTabButton" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+            <ContentPresenter x:Name="Label" HorizontalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Label" Property="TextElement.Foreground" Value="{DynamicResource SettingsInk}"/>
+            </Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsKeyboardFocused" Value="True"/>
+                <Condition Property="FontWeight" Value="Normal"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Label" Property="TextElement.Foreground" Value="{DynamicResource SettingsAccent}"/>
+            </MultiTrigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="PluginButton" TargetType="Button" BasedOn="{StaticResource SettingsAction}">
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="12,5" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Face" CornerRadius="8" Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                  SnapsToDevicePixels="True">
+            <Grid>
+              <Border x:Name="Wash" CornerRadius="7" Background="{DynamicResource SettingsInk}" Opacity="0"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Border x:Name="FocusRing" BorderThickness="1" CornerRadius="7" IsHitTestVisible="False"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Wash" Property="Opacity" Value="0.07"/>
+            </Trigger>
+            <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource Self}}" Value="True">
+              <Setter TargetName="Wash" Property="Opacity" Value="0.12"/>
+            </DataTrigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Wash" Property="Opacity" Value="0.15"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource SettingsAccent}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Face" Property="Opacity" Value="0.56"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="PluginFlyout" TargetType="ContextMenu">
+    <Setter Property="HasDropShadow" Value="False"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ContextMenu">
+          <Border Margin="10,6,10,14" Padding="5" CornerRadius="12" MinWidth="210"
+                  Background="{DynamicResource SettingsSurface}" BorderBrush="{DynamicResource SettingsRule}"
+                  BorderThickness="1" SnapsToDevicePixels="True">
+            <Border.Effect>
+              <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity=".28"/>
+            </Border.Effect>
+            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="PluginFlyoutItem" TargetType="MenuItem">
+    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="MenuItem">
+          <StackPanel>
+            <Border x:Name="Line" Height="1" Margin="6,4" Visibility="Collapsed" Background="{DynamicResource SettingsRule}"/>
+            <Border x:Name="Item" CornerRadius="7" Background="Transparent" Padding="10,7" MinHeight="34">
+              <DockPanel>
+                <ContentPresenter ContentSource="Icon" Width="17" Height="17" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              </DockPanel>
+            </Border>
+          </StackPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="Tag" Value="separate">
+              <Setter TargetName="Line" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsHighlighted" Value="True">
+              <Setter TargetName="Item" Property="Background" Value="{DynamicResource SettingsHover}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Item" Property="Background" Value="{DynamicResource SettingsSelection}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Item" Property="Opacity" Value="0.42"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <ControlTemplate x:Key="MailInputTemplate" TargetType="Control">
     <Border x:Name="Field" Background="{DynamicResource MailField}" CornerRadius="8"
             BorderThickness="1" BorderBrush="Transparent" Padding="9,4">
@@ -275,6 +390,41 @@
                   </Trigger>
                   <Trigger Property="IsKeyboardFocused" Value="True">
                     <Setter TargetName="TabFace" Property="BorderBrush" Value="{DynamicResource SettingsAccent}" />
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="PluginDetailTabs" TargetType="TabControl" BasedOn="{StaticResource SettingsPageTabs}">
+    <Setter Property="ItemContainerStyle">
+      <Setter.Value>
+        <Style TargetType="TabItem">
+          <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+          <Setter Property="FontSize" Value="14"/>
+          <Setter Property="Foreground" Value="{DynamicResource SettingsMuted}"/>
+          <Setter Property="Cursor" Value="Hand"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="TabItem">
+                <Grid Background="Transparent" Margin="0,0,8,0">
+                  <ContentPresenter ContentSource="Header" Margin="7,9,7,11"/>
+                  <Border x:Name="Line" Height="2" Margin="7,0" CornerRadius="1" VerticalAlignment="Bottom"/>
+                </Grid>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}"/>
+                  </Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource SettingsAccent}"/>
+                  </Trigger>
+                  <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource SettingsInk}"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                    <Setter TargetName="Line" Property="Background" Value="{DynamicResource SettingsAccent}"/>
                   </Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate>

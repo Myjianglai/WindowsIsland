@@ -83,6 +83,60 @@ internal sealed class ExpandedTabs : DockPanel
     private IslandPreferences _preferences = new();
     private QuotaSnapshot _quotaSnapshot = new([]);
     private IslandPage _selectedPage = IslandPage.Home;
+    // Transient plugin pages are never stored in the built-in page preferences.
+    private const IslandPage PluginPage = (IslandPage)(-1);
+    private string? _pluginId;
+    private readonly Action<PluginItem> _openPluginSettings;
+
+    internal void OpenWeather(PluginItem item)
+    {
+        SyncPlugins();
+        if (_pluginButtons.TryGetValue(item.Info.Id, out var button))
+            ShowPlugin(item, button);
+    }
+
+    private readonly Dictionary<string, Button> _pluginButtons = new();
+
+    private void SyncPlugins()
+    {
+        _dashboard.ArrangeCards(_preferences.HomeCards);
+        foreach (var button in _pluginButtons.Values) _navigation.Children.Remove(button);
+        _pluginButtons.Clear();
+        foreach (var item in PluginCatalog.Current.Active)
+        {
+            var button = MakeFlatButton(item.Info.Name);
+            button.ToolTip = item.Info.Name;
+            button.MaxWidth = 90;
+            button.Click += (_, _) => ShowPlugin(item, button);
+            _navigation.Children.Add(button);
+            _pluginButtons.Add(item.Info.Id, button);
+        }
+        if (_selectedPage != PluginPage && _enabled.Length != 0) return;
+        var current = PluginCatalog.Current.Active.FirstOrDefault(i => i.Info.Id == _pluginId);
+        if (current != null) ShowPlugin(current, _pluginButtons[current.Info.Id]);
+        else if (_enabled.Length > 0) SelectPage(_enabled[0]);
+        else if (PluginCatalog.Current.Active.FirstOrDefault() is { } first) ShowPlugin(first, _pluginButtons[first.Info.Id]);
+        else
+        {
+            _pages.Remove(PluginPage);
+            _pluginId = null;
+            _page.Child = Label("功能页面已关闭，可在托盘设置中重新启用。", 12, Muted);
+        }
+    }
+
+    private void ShowPlugin(PluginItem item, Button button)
+    {
+        _pluginId = item.Info.Id;
+        var card = WeatherCard.From(item);
+        void Settings()
+        {
+            Minimize?.Invoke();
+            _openPluginSettings(item);
+        }
+        _pages[PluginPage] = (button, card == null ? PluginCards.Panel(item, Settings) :
+            WeatherPanel.Build(item, card, Settings));
+        SelectPage(PluginPage);
+    }
     public bool IsHomePage => _selectedPage == IslandPage.Home;
     public bool IsCalendarPage => _selectedPage == IslandPage.Calendar;
     public Border DragGrip { get; }
@@ -140,10 +194,12 @@ internal sealed class ExpandedTabs : DockPanel
         }
     }
 
-    public ExpandedTabs(Action openSettings, Action? refreshQuota, Action? openCalendarSettings = null)
+    public ExpandedTabs(Action openSettings, Action? refreshQuota, Action? openCalendarSettings = null,
+        Action<PluginItem>? openPluginSettings = null)
     {
+        _openPluginSettings = openPluginSettings ?? (_ => openSettings());
         _dashboard = new IslandHome(() => OpenHomeTile(IslandPage.Todo), () => OpenHomeTile(IslandPage.Overview),
-            () => OpenHomeTile(IslandPage.Devices), () => SelectPage(IslandPage.JiraTasks));
+            () => OpenHomeTile(IslandPage.Devices), () => SelectPage(IslandPage.JiraTasks), OpenWeather);
         _calendar = new CalendarAgenda(day => ActivityPanel.Options.Todo ? _todo.ItemsOn(day) : [],
             day => ActivityPanel.Options.Todo && _todo.HasVisibleTodo(day),
             _todo.AddCalendarTodo, _todo.BuildCalendarTodoRow, openCalendarSettings ?? openSettings);
@@ -208,6 +264,8 @@ internal sealed class ExpandedTabs : DockPanel
             if (hadShelf != HasShelf) ShelfAvailabilityChanged?.Invoke();
         };
         AddPage(IslandPage.Xiaohongshu, Xiaohongshu);
+        Loaded += (_, _) => { PluginCatalog.Current.Changed += SyncPlugins; SyncPlugins(); };
+        Unloaded += (_, _) => PluginCatalog.Current.Changed -= SyncPlugins;
         var refresh = IconButton("刷新额度和 Jira 三段式工时", PanelIcons.Refresh());
         refresh.IsEnabled = refreshQuota is not null;
         refresh.Click += (_, _) => refreshQuota?.Invoke();
@@ -444,12 +502,13 @@ internal sealed class ExpandedTabs : DockPanel
         {
             _navigation.Children.Add(_pages[item.Page].Button);
         }
+        SyncPlugins();
         if (enabled.Length == 0)
         {
-            _page.Child = Label("功能页面已关闭，可在托盘设置中重新启用。", 12, Muted);
             _timer.Stop();
             return;
         }
+        if (_selectedPage == PluginPage) return;
         SelectPage(enabled.Any(item => item.Page == _selectedPage) ? _selectedPage : enabled[0].Page);
     }
 
@@ -515,12 +574,18 @@ internal sealed class ExpandedTabs : DockPanel
     internal string? ActiveTimer => _todo.ActiveTimer;
     internal string? Upcoming => _calendar.Upcoming;
     internal bool OverTabs => _navigation.IsMouseOver;
-    internal string CurrentPage => GeneralSettings.PageLabel(_selectedPage);
+    internal string CurrentPage => _selectedPage == PluginPage ? PluginCatalog.Current.Find(_pluginId ?? "")?.Info.Name ?? "插件" : GeneralSettings.PageLabel(_selectedPage);
     internal Action? Minimize;
     internal void SelectByName(string label)
     {
         foreach(var page in _enabled)
             if(GeneralSettings.PageLabel(page)==label) { OpenPage(page); return; }
+        foreach (var item in PluginCatalog.Current.Active)
+            if (item.Info.Name == label && _pluginButtons.TryGetValue(item.Info.Id, out var button))
+            {
+                ShowPlugin(item, button);
+                return;
+            }
         OpenPage(IslandPage.Home);
     }
     public void SelectOpeningPage()
@@ -649,6 +714,11 @@ internal sealed class ExpandedTabs : DockPanel
 
     private void SelectPage(IslandPage key)
     {
+        if (key != PluginPage)
+        {
+            _pluginId = null;
+            _pages.Remove(PluginPage);
+        }
         // Allow a direct visit without changing the user's saved tab selection.
         if (!_enabled.Contains(IslandPage.JiraTasks))
         {
@@ -670,7 +740,7 @@ internal sealed class ExpandedTabs : DockPanel
             _jiraTasks?.Close();
             _jiraTasks = new JiraTasksView(_todo.AddJiraTodo, OpenJiraTasksWindow);
             _jiraTasks.EditingChanged += editing => JiraTasksEditingChanged?.Invoke(editing);
-            _jiraTasksPage.Content = _jiraTasks;
+            _jiraTasksPage.Content = _jiraTasks.Loading.Wrap(_jiraTasks);
             _jiraTasksFieldsChanged = false;
         }
         var lastPage=_selectedPage;

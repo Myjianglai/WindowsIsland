@@ -79,6 +79,33 @@ internal sealed partial class IslandWindow
                     throw new Exception("Jira create draft lost on return");
                 subject.Text = "";
                 Console.WriteLine("PASS Jira create pop-out and draft return");
+                ShowMonthlyHours();
+                UpdateLayout();
+                var dates = _body.GetVisualDescendants().OfType<CalendarDatePicker>().ToArray();
+                var period = Island.App.Providers.JiraSettlementPeriod.At(DateTime.Today);
+                if (dates.Length != 2 || dates[0].SelectedDate != period.Start.ToDateTime(TimeOnly.MinValue)
+                    || dates[1].SelectedDate != period.End.ToDateTime(TimeOnly.MinValue))
+                    throw new Exception("Monthly Jira report did not use the current settlement period");
+                var pickers = _body.GetVisualDescendants().OfType<JiraPicker>().ToArray();
+                var statuses = pickers.Single(p => p.Values.Contains("设计已审核"));
+                statuses.Set([]);
+                ShowMonthlyHours();
+                UpdateLayout();
+                if (_body.GetVisualDescendants().OfType<JiraPicker>().Any(p=>p.Values.Contains("设计已审核")))
+                    throw new Exception("Unrestricted monthly statuses were lost");
+                _body.GetVisualDescendants().OfType<Button>().First(b=>Equals(b.Content,"重置全部"))
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+                UpdateLayout();
+                if (!_body.GetVisualDescendants().OfType<JiraPicker>().Any(p=>p.Values.Length==6))
+                    throw new Exception("Monthly Jira status reset failed");
+                using (var screenshot=new RenderTargetBitmap(new PixelSize((int)Width,(int)Height),new Vector(96,96)))
+                {
+                    screenshot.Render(_root);
+                    screenshot.Save(Path.Combine(directory,"jira-monthly.png"));
+                }
+                Console.WriteLine("PASS Jira monthly period, status persistence and reset");
+                ShowJiraCreate();
+                UpdateLayout();
                 _jiraCredentials = savedAccount;
             }
             expandedWidth ??= Width;

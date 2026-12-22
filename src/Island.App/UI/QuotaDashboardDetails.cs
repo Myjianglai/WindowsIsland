@@ -16,17 +16,20 @@ internal sealed partial class QuotaDashboard
     FrameworkElement Expanded(QuotaAccountStatus a, QuotaMetric? metric, Brush color)
     {
         var now = DateTimeOffset.Now;
-        var choice = selectedSeries.GetValueOrDefault(a.Id);
+        var choice = !fullDetails && a.Balances?.Count > 0 ? null : selectedSeries.GetValueOrDefault(a.Id);
         var balance = a.Balances?.FirstOrDefault(b => b.Currency == choice) ?? a.Balances?.FirstOrDefault();
         metric = a.Metrics?.FirstOrDefault(m => m.Key == choice) ?? metric;
         bool credits = a.Service == "WorkBuddy";
         var key = credits ? "credits" : balance?.Currency ?? metric?.Key;
         const string prefix = "tokens:";
         var models = a.Tokens?.Select(t=>t.Model).Distinct().ToArray() ?? [];
-        var tokenMode = models.Length > 0 && (choice == null || choice.StartsWith(prefix,StringComparison.Ordinal));
-        var selectedModel = tokenMode && choice != null && models.Contains(choice[prefix.Length..]) ? choice[prefix.Length..] : null;
+        var tokenChoice = choice?.StartsWith(prefix,StringComparison.Ordinal) == true ? choice[prefix.Length..] : null;
+        var tokenMode = models.Length > 0 && (tokenChoice != null || (a.Service == "DeepSeek" ? balance == null : choice == null));
+        var selectedModel = tokenMode && models.Contains(tokenChoice) ? tokenChoice : null;
         if (tokenMode) key = prefix + selectedModel;
-        var calls = tokenMode ? a.Tokens!.Where(t => t.At >= now.AddDays(-days) && (selectedModel == null || t.Model == selectedModel)).ToArray() : [];
+        var calls = (a.Tokens ?? []).Where(t => t.At >= now.AddDays(-days) && t.At <= now &&
+            (selectedModel == null || t.Model == selectedModel)).ToArray();
+        var deepSeekCalls = calls.Where(DeepSeekUsage.IsDeepSeek).ToArray();
         var inputTokens = calls.Sum(t=>t.Input);
         var outputTokens = calls.Sum(t=>t.Output);
         var cacheRead = calls.Sum(t=>t.CacheRead);
@@ -54,20 +57,32 @@ internal sealed partial class QuotaDashboard
             unit = " Token";
             delta = $"{calls.Length:N0} 次调用";
         }
+        if (!tokenMode && balance is { Reference: > 0 })
+        {
+            title = fullDetails ? "使用趋势" : "消耗趋势";
+            unit = "%";
+            points = raw.Select(p => new QuotaPoint(p.Time,100 * (1 - Math.Clamp(p.Value / (double)balance.Reference,0,1)))).ToArray();
+            delta = points.Length < 2 ? "" : $"{points[^1].Value - points[0].Value:+0.##;-0.##;0} 个百分点 · 较期初";
+        }
         var period = days == 1 ? "近 24 小时" : $"近 {days} 天";
+        var heading = new StackPanel();
         var chart = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var choices = (a.Metrics ?? []).Select(m => (Id:m.Key, Title:m.Label))
-            .Concat((a.Balances ?? []).Select(b => (Id:b.Currency,Title:b.Currency))).ToArray();
+            .Concat((a.Balances ?? []).Select(b => (Id:b.Currency,Title:a.Service == "DeepSeek" ? $"余额与消费 · {b.Currency}" : b.Currency))).ToArray();
         if (models.Length > 0)
-            choices = new[] { (Id:prefix,Title:a.Service == "DeepSeek" ? "Claude 调用" : "全部模型") }
-                .Concat(models.Select(m => (Id:prefix + m,Title:m))).Concat(choices).ToArray();
-        if (choices.Length > 1)
+        {
+            var tokenChoices = new[] { (Id:prefix,Title:a.Service == "DeepSeek" ? "Claude Code 调用" : "全部模型") }
+                .Concat(models.Select(m => (Id:prefix + m,Title:m)));
+            choices = (a.Service == "DeepSeek" ? choices.Concat(tokenChoices) : tokenChoices.Concat(choices)).ToArray();
+        }
+        if (choices.Length > 1 && (fullDetails || balance == null))
         {
             var switches = new WrapPanel { Margin = new Thickness(0,0,0,8) };
             foreach (var option in choices)
             {
                 var select = new Button { Content = option.Title, MaxWidth = 165, ToolTip = option.Title,
                     Foreground = key == option.Id ? color : SettingsRows.Muted, FontSize = 11,
+                    BorderBrush = key == option.Id ? color : SettingsRows.Rule,
                     Background = key == option.Id ? SettingsRows.Field : Brushes.Transparent,
                     Margin = new Thickness(0,0,5,3), Padding = new Thickness(7,2,7,2) };
                 if (option.Id.StartsWith(prefix) && option.Id.Length > prefix.Length)
@@ -81,13 +96,22 @@ internal sealed partial class QuotaDashboard
                 select.Click += (_,_) => { selectedSeries[a.Id] = option.Id; List(); };
                 switches.Children.Add(select);
             }
-            chart.Children.Add(switches);
+            (fullDetails ? heading : chart).Children.Add(switches);
         }
         chart.Children.Add(Pair(Text(title + "   " + period,12,SettingsRows.Ink,true),Text(delta,11,color)));
         var graph = new Canvas { Height = 124, Margin = new Thickness(0,6,0,0), Background = Brushes.Transparent, ClipToBounds = true };
         graph.SizeChanged += (_,_) => Plot(graph,points,unit,color);
         chart.Children.Add(graph);
 
+        if (fullDetails)
+        {
+            heading.Children.Add(FullUsage(a, metric, balance, tokenMode, credits, period, now, raw, calls, chart));
+            var collapse = new Button { Content = "收起明细  ⌃", Background = Brushes.Transparent, Foreground = color,
+                BorderThickness = new Thickness(0), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Left };
+            collapse.Click += (_,_) => { fullDetails = false; List(); };
+            heading.Children.Add(collapse);
+            return DetailSection(heading);
+        }
         var tiles = new UniformGrid { Columns = 2, Rows = 2, Margin = new Thickness(0,-3,-3,-3) };
         void Tile(string label, string value, string caption)
         {
@@ -106,7 +130,12 @@ internal sealed partial class QuotaDashboard
             Tile("输入 Token",inputTokens.ToString("N0"),"不含缓存");
             Tile("输出 Token",outputTokens.ToString("N0"),$"输入输出共 {QuotaDisplay.TokenCount(inputTokens + outputTokens)}");
             Tile("缓存读取",cacheRead.ToString("N0"),$"缓存写入 {cacheWrite:N0}");
-            Tile("缓存读取占比",denominator == 0 ? "—" : $"{100d*cacheRead/denominator:0.##}%","占全部输入含缓存");
+            if (a.Service == "DeepSeek" || deepSeekCalls.Length > 0)
+            {
+                var estimate = DeepSeekUsage.Estimate(deepSeekCalls);
+                Tile("DeepSeek 预估消费", DeepSeekUsage.Money(estimate), calls.Length == 0 ? "暂无调用" : estimate == null ? "含未知价格模型" : "仅供参考，不重复计入");
+            }
+            else Tile("缓存读取占比",denominator == 0 ? "—" : $"{100d*cacheRead/denominator:0.##}%","占全部输入含缓存");
         }
         else if (credits)
         {
@@ -122,10 +151,14 @@ internal sealed partial class QuotaDashboard
         }
         else if (balance != null)
         {
-            Tile("当前余额",$"{balance.Amount:0.00####}",balance.Currency);
-            Tile("本机最高余额",$"{balance.Reference:0.00####}",balance.Currency);
-            Tile("期间最低余额",raw.Length > 0 ? $"{raw.Min(p=>p.Value):0.00##}" : "—",period);
-            Tile("期间最高余额",raw.Length > 0 ? $"{raw.Max(p=>p.Value):0.00##}" : "—",period);
+            var total = inputTokens + outputTokens;
+            var cost = DeepSeekUsage.Estimate(deepSeekCalls);
+            tiles.Margin = new Thickness(-5);
+            AddUsageTile(tiles,"请求次数",calls.Length > 0 ? calls.Length.ToString("N0") : "—","本机 Claude Code","\uE9D9");
+            AddUsageTile(tiles,"Token 使用量",total > 0 ? QuotaDisplay.TokenCount(total) : "—","输入 / 输出总量","\uE8EF");
+            AddUsageTile(tiles,"输入占比",total > 0 ? $"{100d*inputTokens/total:0.#}%" : "—",
+                total > 0 ? $"输出 {100d*outputTokens/total:0.#}%" : "暂无用量","\uE8AB");
+            AddUsageTile(tiles,"平均成本",DeepSeekUsage.Money(cost / Math.Max(1,deepSeekCalls.Length)),"每次 DeepSeek 调用","\uE8C7");
         }
         else if (metric != null)
         {
@@ -154,41 +187,52 @@ internal sealed partial class QuotaDashboard
         }
         area.Children.Add(chart);
         if (tiles.Children.Count > 0) area.Children.Add(tiles);
-        var more = new StackPanel { Visibility = Visibility.Collapsed };
-        void Detail(string text)
+        var arrow = new Path
         {
-            var line = Text(text,12);
-            line.TextWrapping = TextWrapping.Wrap;
-            line.Margin = new Thickness(0,4,0,2);
-            more.Children.Add(line);
-        }
-        if (tokenMode)
+            Data = Geometry.Parse("M1,1 L5,5 1,9"), Stroke = color, StrokeThickness = 1.3,
+            StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,1,0)
+        };
+        var detailButton = new Button
         {
-            Detail("本机 Claude Code 会话 · 输入与输出不含缓存，按模型与消息 ID 去重。");
-            foreach (var g in calls.GroupBy(t=>t.Model))
-                Detail($"{g.Key}   {g.Count()} 次   输入 {g.Sum(t=>t.Input):N0}   输出 {g.Sum(t=>t.Output):N0}   缓存读取 {g.Sum(t=>t.CacheRead):N0}   写入 {g.Sum(t=>t.CacheWrite):N0}");
-        }
-        foreach (var m in a.Metrics ?? [])
-            Detail($"{m.Label}    {QuotaDisplay.Describe(QuotaDisplay.Value(m.Used,prefs.ShowRemaining),prefs.ShowRemaining)}    {QuotaDisplay.ResetDate(m.Reset,prefs.Use24HourClock)}");
-        foreach (var b in a.Balances ?? []) Detail($"{b.Currency}  {b.Amount:0.00####}    本机最高记录 {b.Reference:0.00####}");
-        foreach (var info in a.Details) Detail(info);
-        if (credits) Detail("按最近 256 份本机会话文件统计，仅读取每份前 4 MB。");
-        var detailButton = new Button { Content = "查看完整明细  ›", Background = Brushes.Transparent, Foreground = color, BorderThickness = new Thickness(0), FontSize = 12 };
+            Content = Line(Text("查看完整明细",11,color,true),arrow), MinHeight = 29,
+            Padding = new Thickness(10,0,10,0), Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand
+        };
+        System.Windows.Automation.AutomationProperties.SetName(detailButton,"查看完整明细");
         detailButton.Click += (_,_) =>
         {
-            bool show = more.Visibility != Visibility.Visible;
-            more.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            detailButton.Content = show ? "收起明细  ⌃" : "查看完整明细  ›";
+            if (balance != null) selectedSeries.Remove(a.Id);
+            fullDetails = true;
+            List();
         };
         var note = tokenMode ? $"Claude Code · {period}共 {inputTokens+outputTokens:N0} Token（不含缓存）" : !Known(a) && !credits ? a.Details.FirstOrDefault() ?? "暂无可用数据" : Low(a) ? "额度紧张，请关注剩余用量。"
-            : balance != null ? "余额变化包含充值和消费。" : credits ? $"本地记录合计消耗 {raw.Sum(x=>x.Value):0.##} 积分"
+            : balance != null ? "花费按余额下降估算，调用数据仅来自本机 Claude Code。" : credits ? $"本地记录合计消耗 {raw.Sum(x=>x.Value):0.##} 积分"
             : $"{period} · {raw.Length} 个采样点，额度重置后使用率可能下降。";
-        var foot = new Border { Margin = new Thickness(0,13,0,0), Padding = new Thickness(10,2,3,2), CornerRadius = new CornerRadius(6),
+        var message = Text(narrow && balance != null && !Low(a) ? "花费按余额下降估算" : note,11);
+        message.ToolTip = note;
+        var gauge = new Path
+        {
+            Data = Geometry.Parse("M2,12 A6.5,6.5 0 1 1 14,12 M8,9 L11.5,5 M7.25,9 A0.75,0.75 0 1 0 8.75,9 A0.75,0.75 0 1 0 7.25,9"),
+            Stroke = color, StrokeThickness = 1.25, StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0,0,8,2)
+        };
+        var foot = new Border
+        {
+            Margin = new Thickness(0,16,0,0), Padding = new Thickness(11,3,5,3), CornerRadius = new CornerRadius(6),
             Background = new SolidColorBrush(((SolidColorBrush)color).Color) { Opacity = 0.09 },
-            Child = Pair(Text(note,11,SettingsRows.Ink),detailButton) };
-        return new Border { Margin = new Thickness(0,13,0,0), BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0,1,0,0),
-            Padding = new Thickness(0,15,0,0), Child = new StackPanel { Children = { area,foot,more } } };
+            Child = Pair(new DockPanel { Children = { gauge,message } },detailButton)
+        };
+        if (wide) area.Margin = new Thickness(52,3,0,0);
+        var overview = new StackPanel { Children = { area,foot } };
+        return DetailSection(overview);
     }
+
+    static Border DetailSection(UIElement content) => new()
+    {
+        Margin = new Thickness(0,13,0,0), BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(0,1,0,0),
+        Padding = new Thickness(0,15,0,0), Child = content
+    };
 
     static void Plot(Canvas plot, QuotaPoint[] samples, string unit, Brush ink)
     {

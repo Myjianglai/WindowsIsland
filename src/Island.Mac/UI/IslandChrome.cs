@@ -146,7 +146,7 @@ internal sealed partial class IslandWindow
         _headerClock.Classes.Add("muted"); DockPanel.SetDock(_headerClock, Dock.Right); footer.Children.Add(_headerClock);
         _status.Classes.Add("muted"); _status.FontSize = 11; _status.TextTrimming = TextTrimming.CharacterEllipsis;
         footer.Children.Add(_status); DockPanel.SetDock(footer, Dock.Bottom); _panel.Children.Add(footer);
-        _scroll.Content = _body; _panel.Children.Add(_scroll);
+        _scroll.Content = _body; _panel.Children.Add(new Grid { Children = { _scroll, _jiraMask } });
         BuildNavigation();
     }
 

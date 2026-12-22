@@ -44,6 +44,8 @@
     <Compile Include="../Island.App/Providers/JiraCompactHours.cs" Link="Shared/JiraCompactHours.cs" />
     <Compile Include="../Island.App/Providers/JiraClient.cs" Link="Shared/JiraClient.cs" />
     <Compile Include="../Island.App/Providers/JiraTaskSearch.cs" Link="Shared/JiraTaskSearch.cs" />
+    <Compile Include="../Island.App/Providers/JiraMonthlyWorkbook.cs" Link="Shared/JiraMonthlyWorkbook.cs" />
+    <Compile Include="../Island.App/Persistence/JiraCreateHistory.cs" Link="Shared/JiraCreateHistory.cs" />
     <Compile Include="../Island.App/Persistence/JiraFieldPreferences.cs" Link="Shared/JiraFieldPreferences.cs" />
     <Compile Include="../Island.App/Persistence/CalendarStore.cs" Link="Shared/CalendarStore.cs" />
     <Compile Include="../Island.App/Providers/NeteaseLyrics.cs" Link="Shared/NeteaseLyrics.cs" />

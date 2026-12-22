@@ -51,6 +51,24 @@ internal sealed record JiraMonthlyHoursRow(string Key, string Summary, string Ty
     decimal? Development, decimal? Design, decimal? Test = null)
 {
     public decimal Total => (Development ?? 0) + (Design ?? 0) + (Test ?? 0);
+    public decimal Share { get; init; }
+}
+
+internal readonly record struct MonthlyWorkStandard(decimal Days, decimal DailyHours)
+{
+    public static readonly string[] DefaultStatuses = ["设计已审核", "设计完成", "开发完成", "测试完成", "已解决", "关闭"];
+    public decimal Target => Days * DailyHours;
+    public decimal? Completion(decimal hours) => Target > 0 ? hours / Target : null;
+
+    public static int Weekdays(DateTime start, DateTime end)
+    {
+        int count = (end.Date - start.Date).Days + 1;
+        if (count <= 0) return 0;
+        int weekdays = count / 7 * 5;
+        for (int i = 0; i < count % 7; i++)
+            if (start.AddDays(i).DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) weekdays++;
+        return weekdays;
+    }
 }
 
 internal sealed record MonthlyTotalRule(string Name, string Types, string Statuses, string[] Fields)

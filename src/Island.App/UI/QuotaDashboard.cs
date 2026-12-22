@@ -31,6 +31,7 @@ internal sealed partial class QuotaDashboard : StackPanel
     readonly TextBox query = new() { Width = 124, Height = 30, Padding = new Thickness(9, 0, 5, 0), VerticalContentAlignment = VerticalAlignment.Center };
     readonly ComboBox filter = new() { ItemsSource = new[] { "全部状态", "额度紧张", "待配置", "已固定" }, SelectedIndex = 0, Width = 108, Margin = new Thickness(6, 0, 6, 0) };
     Guid? expanded;
+    bool fullDetails;
     readonly Button sync = new();
     readonly TextBlock hint = Text("搜索 Agent", 12);
     readonly List<(TextBlock Label, DateTimeOffset Reset)> clocks = [];
@@ -106,10 +107,10 @@ internal sealed partial class QuotaDashboard : StackPanel
             lead.Visibility = w < 555 ? Visibility.Collapsed : Visibility.Visible;
             title.FontSize = w < 555 ? 16 : 22;
             totals.Columns = w < 515 ? 2 : 4;
-            if (small == (w < 740) && narrow == (w < 500) && wide == (w >= 825)) return;
+            if (small == (w < 740) && narrow == (w < 575) && wide == (w >= 825)) return;
             wide = w >= 825;
             small = w < 740;
-            narrow = w < 500;
+            narrow = w < 575;
             Render();
         };
         Loaded += (_, _) => { Changed += Render; Render(); };
@@ -204,10 +205,13 @@ internal sealed partial class QuotaDashboard : StackPanel
         var balance = a.Balances?.FirstOrDefault();
         bool remaining = balance != null || prefs.ShowRemaining;
         double? value = balance != null ? balance.Reference > 0 ? balance.RemainingPercent : null : QuotaDisplay.Value(metric?.Used, remaining);
+        bool showUsedBalance = wide && open && balance is { Reference: > 0 };
+        if (showUsedBalance) value = 100 - balance!.RemainingPercent;
         var color = Tone(a.Color);
         var model = a.Tokens?.FirstOrDefault()?.Model;
-        var status = !Known(a) ? "待配置" : Low(a) ? "额度紧张" : model != null ? "本机" : a.Details.Contains("手动记录") ? "手动" : a.Details.Contains("本地 JSON") ? "本地" : "正常";
+        var status = !Known(a) ? "待配置" : Low(a) ? "额度紧张" : balance != null ? "正常" : model != null ? "本机" : a.Details.Contains("手动记录") ? "手动" : a.Details.Contains("本地 JSON") ? "本地" : "正常";
         var badge = Text("●  " + status, 11, !Known(a) ? SettingsRows.Muted : Low(a) ? Tone("Orange") : Tone("Green"));
+        if (narrow) badge.Visibility = Visibility.Collapsed;
         badge.Margin = new Thickness(6,0,4,0);
         var name = Text(a.Name, small ? 14 : 16, SettingsRows.Ink, true);
         var sub = a.Details.FirstOrDefault(x => x.StartsWith("套餐 ")) ?? (a.Service switch
@@ -215,8 +219,12 @@ internal sealed partial class QuotaDashboard : StackPanel
             "Custom" => "自定义 Agent", "DeepSeek" => "API 余额", "WorkBuddy" => "会话积分", "Cursor" => "本机登录状态",
             _ => a.Name == a.Service ? metric?.Label ?? "暂无额度数据" : a.Service
         });
-        if (model != null) sub = model;
-        if (a.Pinned) sub += " · 已固定";
+        if (model != null && balance == null)
+        {
+            var count = a.Tokens!.Select(t => t.Model).Distinct().Count();
+            sub = count > 1 ? $"{count} 个模型 · 最近 {model}" : model;
+        }
+        if (a.Pinned && !narrow) sub += " · 已固定";
         var identity = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center,
             Children = { QuotaBrand.Icon(a.Service,small ? 32 : 42),new StackPanel { Children = { Pair(name,badge), Text(sub,12) } } } };
         var usage = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,12,0) };
@@ -247,15 +255,47 @@ internal sealed partial class QuotaDashboard : StackPanel
         }
         var caption = balance != null ? "余额 · 相对历史最高" : metric?.Label ?? (a.Service == "WorkBuddy" ? "积分用量" : "额度状态");
         var amount = balance != null ? $"{balance.Amount:0.00##} {balance.Currency}" : metric != null ? QuotaDisplay.Describe(value,remaining) : a.Summary;
-        if (wide && balance != null) amount = $"历史最高 {balance.Reference:0.00##} {balance.Currency}";
+        var now = DateTimeOffset.Now;
+        var period = days == 1 ? "近 24 小时" : $"近 {days} 天";
+        StackPanel? wallet = null;
+        if (balance != null)
+        {
+            var spent = DeepSeekUsage.Spending(a.History?.GetValueOrDefault(balance.Currency) ?? [], now.AddDays(-days), now);
+            var available = Text($"{balance.Amount:0.00}",14,SettingsRows.Ink,true);
+            available.ToolTip = $"{balance.Amount:0.00####} {balance.Currency}";
+            var expense = Text(spent == null ? "—" : balance.Currency == "CNY" ? $"¥ {spent:0.00}" : $"{spent:0.00} {balance.Currency}",14,SettingsRows.Ink,true);
+            expense.ToolTip = spent == null ? "等待更多余额记录" : $"{period}按余额下降估算 {DeepSeekUsage.Money(spent,balance.Currency)}，已包含本账户的 Claude Code 调用";
+            var balanceLabel = Text("剩余额度",11);
+            var expenseLabel = Text("预估花费",11);
+            balanceLabel.Width = expenseLabel.Width = 53;
+            var currency = Text(balance.Currency,10);
+            currency.Margin = new Thickness(3,0,0,0);
+            var top = new DockPanel { Children = { balanceLabel,Line(available,currency) } };
+            top.Margin = new Thickness(0,0,0,4);
+            wallet = new StackPanel { VerticalAlignment = VerticalAlignment.Center,
+                Children = { top, new DockPanel { Children = { expenseLabel,expense } } } };
+            caption = "余额占比";
+            amount = "相对历史最高";
+            if (showUsedBalance)
+            {
+                caption = "已用 / 本机最高余额";
+                amount = $"{Math.Max(0,balance.Reference-balance.Amount):0.00} / {balance.Reference:0.##} {balance.Currency}";
+            }
+            else if (model != null)
+            {
+                var calls = a.Tokens!.Where(t=>t.At >= now.AddDays(-days)).ToArray();
+                caption = "Claude Code · " + period;
+                amount = QuotaDisplay.TokenCount(calls.Sum(t=>t.Input+t.Output)) + " Token";
+            }
+        }
         if (model != null && balance == null && value == null)
         {
             var count = a.Tokens!.Where(t => t.At >= DateTimeOffset.Now.AddDays(-days)).Sum(t=>t.Input+t.Output);
             caption = days == 1 ? "近 24 小时 · 本机" : $"近 {days} 天 · 本机";
             amount = QuotaDisplay.TokenCount(count) + " Token";
         }
-        var numbers = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Text(caption,11), Text(amount,14,SettingsRows.Ink,true) } };
-        if (value != null && prefs.ExpandedQuotaChart == QuotaChartStyle.ProgressBar)
+        var numbers = !wide && wallet != null ? wallet : new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Text(caption,11), Text(amount,14,SettingsRows.Ink,true) } };
+        if (value != null && (showUsedBalance || prefs.ExpandedQuotaChart == QuotaChartStyle.ProgressBar))
         {
             var fill = new Border { Background = color, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left };
             var track = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = SettingsRows.Rule, Child = fill, Margin = new Thickness(0,6,0,0) };
@@ -266,22 +306,40 @@ internal sealed partial class QuotaDashboard : StackPanel
         var next = metric?.Reset;
         var first = next != null ? QuotaDisplay.ResetDate(next,prefs.Use24HourClock) : balance != null ? "余额制" : a.Details.FirstOrDefault() ?? "暂无重置时间";
         var second = next is { } at ? QuotaDisplay.ResetCountdown(at,DateTimeOffset.Now) : balance != null ? "无重置周期" : a.Details.Skip(1).FirstOrDefault() ?? "查看详情";
-        if (model != null && next == null)
+        if (model != null && next == null && balance == null)
         {
             first = a.Service == "DeepSeek" ? "来自 Claude Code" : "最近使用";
             second = a.Tokens![0].At.LocalDateTime.ToString("MM/dd HH:mm");
         }
-        if (model != null && balance != null)
+        if (model != null && a.Service == "DeepSeek" && balance == null)
         {
-            first = days == 1 ? "Claude 近 24 小时" : $"Claude 近 {days} 天";
-            second = QuotaDisplay.TokenCount(a.Tokens!.Where(t=>t.At >= DateTimeOffset.Now.AddDays(-days)).Sum(t=>t.Input+t.Output)) + " Token";
+            var calls = a.Tokens!.Where(t=>t.At >= now.AddDays(-days)).ToArray();
+            first = "Claude Code · " + QuotaDisplay.TokenCount(calls.Sum(t=>t.Input+t.Output)) + " Token";
+            second = "预估 " + DeepSeekUsage.Money(DeepSeekUsage.Estimate(calls));
+        }
+        if (balance != null)
+        {
+            first = period;
+            second = small ? "无重置周期" : "余额制 · 无重置周期";
         }
         var time = Text(second,12,SettingsRows.Ink,true);
+        time.Margin = new Thickness(0,2,0,0);
+        var timingText = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Text(first,11),time } };
+        UIElement timingContent = timingText;
+        if (balance != null)
+        {
+            var clock = SettingsRows.Icon("\uE823",Tone("Purple"));
+            clock.Width = clock.FontSize = 14;
+            clock.VerticalAlignment = VerticalAlignment.Center;
+            clock.Margin = new Thickness(0,0,9,0);
+            timingContent = new DockPanel { Children = { clock, timingText } };
+        }
         if (next != null) clocks.Add((time,next.Value));
-        var timing = new Border { BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(1,0,0,0), Padding = new Thickness(12,2,0,2),
-            VerticalAlignment = VerticalAlignment.Center, Child = new StackPanel { Children = { Text(first,11),time } } };
-        var main = new Grid { MinHeight = small ? 48 : 62 };
-        foreach (double width in wide ? new[] { 1.23,1.24,.73,.85 } : new[] { 1.13,1.15,.95 }) main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width,GridUnitType.Star) });
+        var timing = new Border { Height = 44, BorderBrush = SettingsRows.Rule, BorderThickness = new Thickness(1,0,0,0), Padding = new Thickness(12,2,0,2),
+            VerticalAlignment = VerticalAlignment.Center, Child = timingContent };
+        var main = new Grid { MinHeight = small ? 50 : open && wide ? 78 : 62 };
+        var widths = wide ? new[] { 1.18,1.12,.86,.84 } : narrow ? new[] { 1.31,1.06,.90 } : new[] { 1.05,1.32,.90 };
+        foreach (double width in widths) main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width,GridUnitType.Star) });
         main.Children.Add(identity);
         Grid.SetColumn(usage,1);
         main.Children.Add(usage);
@@ -290,12 +348,12 @@ internal sealed partial class QuotaDashboard : StackPanel
         {
             if (wide)
             {
-                var wallet = balance != null ? $"{balance.Amount:0.00##} {balance.Currency}" : metric?.Used is { } used ? $"{Math.Max(0,100-used):0.#}%" : "—";
-                var info = a.Remaining ?? wallet;
+                var remainingValue = metric?.Used is { } used ? $"{Math.Max(0,100-used):0.#}%" : "—";
+                var info = a.Remaining ?? remainingValue;
                 bool modelInfo = model != null && balance == null && metric == null;
                 if (modelInfo) info = $"{a.Tokens!.Select(t=>t.Model).Distinct().Count()} 个";
-                var left = new Border { BorderThickness = new Thickness(1,0,0,0), BorderBrush = SettingsRows.Rule, Padding = new Thickness(15,4,6,4),
-                    VerticalAlignment = VerticalAlignment.Center, Child = new StackPanel { Children = { Text(modelInfo ? "近 30 天模型" : "剩余额度",11),Text(info,14,SettingsRows.Ink,true) } } };
+                var left = new Border { Height = 44, BorderThickness = new Thickness(1,0,0,0), BorderBrush = SettingsRows.Rule, Padding = new Thickness(14,0,4,0),
+                    VerticalAlignment = VerticalAlignment.Center, Child = wallet ?? new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Text(modelInfo ? "近 30 天模型" : "剩余额度",11),Text(info,14,SettingsRows.Ink,true) } } };
                 Grid.SetColumn(left,2);
                 main.Children.Add(left);
             }
@@ -311,6 +369,7 @@ internal sealed partial class QuotaDashboard : StackPanel
         header.Background = Brushes.Transparent;
         void Toggle()
         {
+            fullDetails = false;
             expanded = open ? null : a.Id;
             List();
             if (!open && rows.Children.OfType<Border>().FirstOrDefault(x => Equals(x.Tag,a.Id)) is { } selected)

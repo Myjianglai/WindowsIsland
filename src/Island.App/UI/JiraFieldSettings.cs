@@ -15,7 +15,7 @@ namespace Island.App.UI;
 internal sealed class JiraFieldSettings : StackPanel
 {
     private const string DemandInput = "island-demand-key";
-    private const string SubtaskDemand = "island-subtask-demand-key";
+
     public static readonly string[] BuiltInCreate = ["summary", "customfield_10204", "customfield_12914",
         "customfield_19100", "fixVersions", "customfield_10108", "customfield_10109", "customfield_10202", "description", "customfield_10302",
         "customfield_10205", "customfield_10300", "customfield_10110", "customfield_10200", "customfield_16100",
@@ -62,8 +62,11 @@ internal sealed class JiraFieldSettings : StackPanel
 
     private enum FieldGroup { Create, Filter, Column }
 
-    public JiraFieldSettings(bool creation)
+    private readonly JiraLoadingPanel _loadingPanel;
+
+    public JiraFieldSettings(bool creation, JiraLoadingPanel loadingPanel)
     {
+        _loadingPanel = loadingPanel;
         _create = creation;
         _rules = JiraFieldPreferences.Load(creation);
         IslandTheme.Apply(Resources, IslandPreferences.Load());
@@ -75,7 +78,11 @@ internal sealed class JiraFieldSettings : StackPanel
         _type.ItemsSource = JiraCreateView.IssueTypes;
         _project.SelectedIndex = _type.SelectedIndex = 0;
         var refresh = JiraSettings.ActionButton("读取 Jira 字段", "\uE72C");
-        refresh.Click += async (_, _) => await Refresh();
+        refresh.Click += async (_, _) =>
+        {
+            using var loading = _loadingPanel.Begin("正在读取 Jira", "刷新字段目录和可选值");
+            await Refresh();
+        };
         var context = new StackPanel();
         context.Children.Add(Line("字段目录", refresh));
         context.Children.Add(Line("选项参考项目", _project));
@@ -231,7 +238,7 @@ internal sealed class JiraFieldSettings : StackPanel
             {
                 FieldGroup.Create => (_type.SelectedItem switch
                     {
-                        "Sub-开发" => new[] { "issuetype", "project", "parent", SubtaskDemand },
+                        string type when JiraClient.IsSubtaskType(type) => new[] { "issuetype", "project", "parent" },
                         "Bug" => new[] { "issuetype", "project" },
                         _ => new[] { "issuetype", "project", DemandInput }
                     }).Concat(BuiltInCreate)
@@ -250,7 +257,7 @@ internal sealed class JiraFieldSettings : StackPanel
                 bool required = rule?.Required == true || (group == FieldGroup.Create &&
                     (id is "project" or "issuetype" or DemandInput or "parent" ||
                      _metadata?["fields"]?[id]?["required"]?.GetValue<bool>() == true));
-                string requirement = group == FieldGroup.Column ? "显示中" : id == SubtaskDemand ? "按需" : required ? "必填" : "选填";
+                string requirement = group == FieldGroup.Column ? "显示中" : required ? "必填" : "选填";
                 string defaultValue = FieldDefault(group, id, rule);
                 var edit = JiraSettings.ActionButton("编辑", "\uE70F");
                 edit.HorizontalAlignment = HorizontalAlignment.Right;
@@ -310,11 +317,15 @@ internal sealed class JiraFieldSettings : StackPanel
         return id switch
         {
             "issuetype" => "开发",
+            "customfield_19100" => JiraCreateView.DefaultProduct,
+            "customfield_10108" or "customfield_10202" => "当前 Jira 登录账号",
+            "customfield_16100" => "否",
             "summary" or "customfield_10204" or "customfield_12914" => "从需求单带出",
             "description" => "自动填入需求链接",
             "customfield_20800" => "0",
             "customfield_20900" => "未使用",
-            "project" when _type.SelectedItem as string == "Sub-开发" => "从父任务带出",
+            "project" when JiraClient.IsSubtaskType(_type.SelectedItem as string) => "从主任务带出",
+            "project" => JiraCreateView.DefaultProject,
             _ => "—"
         };
     }
@@ -378,8 +389,8 @@ internal sealed class JiraFieldSettings : StackPanel
         var rule = _rules.GetValueOrDefault(id);
         return group switch
         {
-            FieldGroup.Create => id is "project" or "issuetype" or DemandInput or SubtaskDemand ||
-                (id == "parent" && _type.SelectedItem as string == "Sub-开发") ||
+            FieldGroup.Create => id is "project" or "issuetype" or DemandInput ||
+                (id == "parent" && JiraClient.IsSubtaskType(_type.SelectedItem as string)) ||
                 (BuiltInCreate.Contains(id) || _metadata?["fields"]?[id] is not null) &&
                 (rule?.Visible ?? (BuiltInCreate.Contains(id) || _metadata?["fields"]?[id]?["required"]?.GetValue<bool>() == true)),
             FieldGroup.Filter => rule?.Filter ?? BuiltInFilters.Contains(id),
@@ -445,8 +456,7 @@ internal sealed class JiraFieldSettings : StackPanel
     private JiraCatalogField[] AddCoreFields(JiraCatalogField[] catalog)
     {
         JiraCatalogField[] core = [new("key", "任务单号", "issuekey", "key"), new("parent", "父任务", "issuelink", "parent")];
-        if (_create) core = [..core, new(DemandInput, CreateLabels[DemandInput], "workflow", ""),
-            new(SubtaskDemand, CreateLabels[SubtaskDemand], "workflow", "")];
+        if (_create) core = [..core, new(DemandInput, CreateLabels[DemandInput], "workflow", "")];
         return catalog.Concat(core.Where(field => !catalog.Any(item => item.Id == field.Id)))
             .OrderBy(field => field.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
@@ -459,6 +469,7 @@ internal sealed class JiraFieldSettings : StackPanel
             _metadata = null;
             if (_create && ReferenceProject is string project && _type.SelectedItem is string type)
             {
+                using var loading = _loading ? null : _loadingPanel.Begin("正在读取 Jira", $"加载 {project} 的{type}字段");
                 var metadata = await new JiraClient().Metadata(project, type);
                 if (version != _contextVersion) return;
                 _metadata = metadata;
@@ -499,23 +510,22 @@ internal sealed class JiraFieldSettings : StackPanel
         _editorTitle.Text = (_adding is null ? "" : "添加 · ") + label;
         var fieldMeta = _metadata?["fields"]?[field.Id];
         bool serverRequired = fieldMeta?["required"]?.GetValue<bool>() == true;
-        bool fixedCreate = _create && field.Id is "project" or "issuetype" or "parent" or DemandInput or SubtaskDemand;
-        bool workflow = _create && field.Id is "parent" or DemandInput or SubtaskDemand;
+        bool fixedCreate = _create && field.Id is "project" or "issuetype" or "parent" or DemandInput;
+        bool workflow = _create && field.Id is "parent" or DemandInput;
         bool canFilter = field.Clause.Length > 0;
         _rules.TryGetValue(field.Id, out var rule);
         string defaultValue = editingColumn ? rule?.ColumnDefaultValue ?? "" : rule?.DefaultValue ?? "";
         _visible.IsChecked = fixedCreate || _adding is FieldGroup.Create or FieldGroup.Column ||
             (rule?.Visible ?? (_create ? IsIncluded(FieldGroup.Create, field.Id) : DefaultColumns.Contains(field.Id)));
         _filter.IsChecked = _adding == FieldGroup.Filter || (rule?.Filter ?? BuiltInFilters.Contains(field.Id));
-        _required.IsChecked = (workflow && field.Id != SubtaskDemand) || serverRequired || rule?.Required == true;
+        _required.IsChecked = workflow || serverRequired || rule?.Required == true;
         _visible.IsEnabled = !fixedCreate;
         _filter.IsEnabled = canFilter;
         _required.IsEnabled = !workflow && !serverRequired && (_create || canFilter);
         _capabilities.Text = field.Id switch
         {
             DemandInput => "用于读取 PH 或 PRP 的需求信息，并在创建后关联需求。",
-            SubtaskDemand => "只有父任务没有唯一可用的需求关联时才需要填写或选择。",
-            "parent" when workflow => "输入 HB 或 HDCS 父任务单号后，自动确定子任务所属项目。",
+            "parent" when workflow => "输入 HB 或 HDCS 主任务单号后，自动确定子任务所属项目。",
             _ => fixedCreate ? "此字段用于确定建单范围，可以设默认值。"
             : _create && fieldMeta is null ? "当前参考项目和问题类型的创建表单没有此字段。"
             : serverRequired ? "Jira 要求此字段必填。隐藏时需提供可用默认值。"
@@ -540,7 +550,10 @@ internal sealed class JiraFieldSettings : StackPanel
         _selectDefault.ResetInput();
         try
         {
-            var options = field.Type is "date" or "datetime" ? null : await DefaultOptions(field, fieldMeta);
+            var pending = field.Type is "date" or "datetime" ? null : DefaultOptions(field, fieldMeta);
+            using var loading = pending is { IsCompleted: false } && !_loading
+                ? _loadingPanel.Begin("正在读取 Jira", $"加载「{label}」的可选值") : null;
+            var options = pending is null ? null : await pending;
             if (version != _version) return;
             if (options is not null)
             {
@@ -686,10 +699,10 @@ internal sealed class JiraFieldSettings : StackPanel
 
     private static readonly Dictionary<string, string> CreateLabels = new()
     {
-        ["issuetype"] = "任务类型", ["project"] = "目标项目", ["parent"] = "父任务单号（HB / HDCS）",
-        [DemandInput] = "需求单号（PH / PRP）", [SubtaskDemand] = "关联需求单号（按需）",
-        ["customfield_10108"] = "开发人账号", ["customfield_10109"] = "测试人账号",
-        ["customfield_10202"] = "设计人账号", ["fixVersions"] = "解决版本 · 每行一个",
+        ["issuetype"] = "任务类型", ["project"] = "目标项目", ["parent"] = "主任务单号（HB / HDCS）",
+        [DemandInput] = "需求单号（PH / PRP）",
+        ["customfield_10108"] = "开发人", ["customfield_10109"] = "测试人",
+        ["customfield_10202"] = "设计人", ["fixVersions"] = "解决版本",
         ["customfield_20800"] = "AI 工时", ["customfield_20900"] = "AI 模式"
     };
 }

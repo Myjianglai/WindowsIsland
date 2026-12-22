@@ -65,11 +65,12 @@ internal sealed partial class IslandWindow
         _body.Children.Add(simpleForm);_body.Children.Add(advancedPanel);
         var presets=new ComboBox{ItemsSource=(queryProfile.Saved??[]).Select(item=>item.Name).ToArray(),PlaceholderText="常用查询",MinWidth=180};
         presets.SelectionChanged+=(_,_)=>{if(presets.SelectedItem is string name&&queryProfile.Saved?.FirstOrDefault(item=>item.Name==name) is{}saved){advanced.Text=saved.Jql;mode.SelectedIndex=1;presetName.Text=name;}};
-        string Query()=>mode.SelectedIndex==1?JiraQueryText.Validate(advanced.Text):BasicFilter().ToJql();
+        Task<string> Query(JiraTaskFilter filter)=>mode.SelectedIndex==1
+            ?Task.FromResult(JiraQueryText.Validate(advanced.Text)):Jira().TaskJql(filter,_lifetime.Token);
         _body.Children.Add(Row(presets,presetName,ActionButton("保存为常用查询",async()=>
         {
             string name=presetName.Text?.Trim()??"";if(name.Length==0||name.Length>80)throw new ArgumentException("请输入1–80字的查询名称。");
-            string jql=Query();await Jira().ValidateQuery(jql,_lifetime.Token);
+            string jql=await Query(BasicFilter());await Jira().ValidateQuery(jql,_lifetime.Token);
             if(_jiraCredentials?.Username!=account)throw new InvalidOperationException("账号已切换，请重新保存查询。");
             var saved=(queryProfile.Saved??[]).Where(item=>item.Name!=name).Append(new JiraSavedQuery(name,jql)).ToArray();
             if(saved.Length>30)throw new ArgumentException("最多保存30条常用查询。");
@@ -119,11 +120,12 @@ internal sealed partial class IslandWindow
         async Task Search(int offset)
         {
             if(_jiraBusy)return;
+            using var busy = JiraBusy("正在查询 Jira 任务");
             ++revision;totalLines.Children.Clear();_jiraBusy=true;summary.Text="正在查询…";previous.IsEnabled=next.IsEnabled=false;
             try
             {
                 if(mode.SelectedIndex==0 && (from.SelectedDate>until.SelectedDate || designFrom.SelectedDate>designTo.SelectedDate))throw new ArgumentException("开始日期不能晚于结束日期。");
-                var requested=BasicFilter();string jql=Query();bool useAdvanced=mode.SelectedIndex==1;
+                var requested=BasicFilter();bool useAdvanced=mode.SelectedIndex==1;string jql=await Query(requested);
                 if(offset>0&&appliedJql!=jql)offset=0;
                 var client=Jira();
                 var rows=await client.SearchTasks(jql,offset,50,extras.Select(c=>c.Id).Except(JiraTaskRow.SearchFields.Split(',')).ToArray());
@@ -254,31 +256,9 @@ internal sealed partial class IslandWindow
         }
     }
 
-    private void ShowMonthlyHours()
-    {
-        _body.Children.Clear();PageHeading("计算本月工时","按 Jira 计划开发、设计与测试工时统计，与本地实际计时分别计算。");
-        var user=new TextBox{Watermark="Jira 用户名",Text=_jiraCredentials?.Username,Width=180};
-        var from=new CalendarDatePicker{SelectedDate=new DateTime(DateTime.Today.Year,DateTime.Today.Month,1),Width=160};
-        var until=new CalendarDatePicker{SelectedDate=DateTime.Today,Width=160};
-        var project=new TextBox{Watermark="项目（逗号分隔，可留空）"};var types=new TextBox{Watermark="类型（可留空）"};var statuses=new TextBox{Watermark="状态（可留空）"};
-        var result=new StackPanel{Spacing=4};var total=Text("",16);
-        _body.Children.Add(Card(new StackPanel{Spacing=6,Children={Row(user,from,until),Row(project,types,statuses)}}));
-        _body.Children.Add(Row(ActionButton("计算工时",async()=>
-        {
-            if(string.IsNullOrWhiteSpace(user.Text)||from.SelectedDate is not{}start||until.SelectedDate is not{}end||start>end)throw new ArgumentException("请填写用户名和有效日期范围。");
-            total.Text="正在从 Jira 计算…";result.Children.Clear();
-            try
-            {
-                var rows=await Jira().MonthlyTaskHours(user.Text.Trim(),start,end,Values(project),Values(types),Values(statuses),_lifetime.Token);
-                total.Text=$"开发 {rows.Sum(row=>row.Development??0):0.##} h   设计 {rows.Sum(row=>row.Design??0):0.##} h   计划测试 {rows.Sum(row=>row.Test??0):0.##} h   合计 {rows.Sum(row=>row.Total):0.##} h";
-                foreach(var row in rows)result.Children.Add(Card(new StackPanel{Spacing=4,Children={Text($"{row.Key} · {row.Summary}"),Muted($"{row.Status} · 开发 {row.Development??0:0.##} h / 设计 {row.Design??0:0.##} h / 计划测试 {row.Test??0:0.##} h · 合计 {row.Total:0.##} h")}},outline:true));
-            }
-            catch{total.Text="计算失败，请检查账号或筛选条件。";throw;}
-        }),Flat("返回任务列表",ShowJiraTasks)));
-        _body.Children.Add(total);_body.Children.Add(result);
-    }
-
     private Window? _jiraCreateWindow;
+    private readonly Border _draftMask = NewMask();
+    private Action? _clearDraftHistory;
     private StackPanel? _jiraDraft;
     private string? _draftAccount;
 
@@ -295,10 +275,11 @@ internal sealed partial class IslandWindow
         _body.Children.Remove(draft);
         var scroll = new ScrollViewer { Content = draft, Margin = new Thickness(20) };
         var window = new Window { Title = "Jira 建单", Width = 840, Height = 690, MinWidth = 540, MinHeight = 380,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = scroll };
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = new Grid { Children={scroll,_draftMask} } };
         _jiraCreateWindow = window;
         window.Closed += (_, _) =>
         {
+            ((Grid)window.Content!).Children.Remove(_draftMask);
             scroll.Content = null;
             _jiraCreateWindow = null;
             if (_page == "Jira" && _jiraDraft != null) ShowJiraCreate();
@@ -326,16 +307,35 @@ internal sealed partial class IslandWindow
         feedback.TextWrapping = TextWrapping.Wrap;
         Button DraftAction(string title, Func<Task> action) => ActionButton(title, async () =>
         {
+            using var busy = _jiraCreateWindow == null ? JiraBusy(title) : JiraBusy(title,_draftMask,draft);
             feedback.Text = "";
             try { await action(); }
             catch (Exception error) { feedback.Text = FriendlyError(error); }
         });
-        var project = new TextBox { Watermark = "项目代号，如 HB" };
+        var last = JiraCreateHistory.Load(accountName).Last;
+        var project = new TextBox { Watermark = "项目代号，如 HB", Text = last?.Project ?? "HB" };
+        bool changedProject = false;
+        JiraPicker? versions = null;
         var type = new TextBox { Watermark = "任务类型", Text = "开发" };
         var parent = new TextBox { Watermark = "父任务单号（仅子任务）" };
         var demand = new TextBox { Watermark = "关联需求单号（PH / PRP，可留空）" };
         var subject = new TextBox { Watermark = "填写任务主题" };
         var form = new StackPanel { Spacing = 8 };
+        project.TextChanged += (_,_) =>
+        {
+            if (string.Equals(project.Text?.Trim(),last?.Project??"HB",StringComparison.OrdinalIgnoreCase) && versions==null) return;
+            changedProject = true;
+            versions?.Set([]);
+        };
+        var retained = new Dictionary<string,TextBox>();
+        _clearDraftHistory = () =>
+        {
+            last = null;
+            versions?.Set([]);
+            foreach (var (id,box) in retained)
+                box.Text = id is "customfield_10108" or "customfield_10202" ? accountName : "";
+            project.Text = "HB";
+        };
         string? issueType = null;
         bool subtask = false;
         var readers = new Dictionary<string, Func<object?>>();
@@ -363,7 +363,8 @@ internal sealed partial class IslandWindow
         } };
         draft.Children.Add(Card(taskInfo, outline: true));
         draft.Children.Add(Flat("字段设置", () => OpenSettings("建单")));
-        draft.Children.Add(DraftAction("读取创建字段",async()=>
+        Button readFields = null!;
+        readFields = DraftAction("读取 Jira",async()=>
         {
             string creationProject = project.Text?.Trim() ?? "";
             string creationType = type.Text?.Trim() ?? "";
@@ -391,7 +392,10 @@ internal sealed partial class IslandWindow
                 }
             }
             issueType=JiraClient.Text(meta["id"]);subtask=meta["subtask"]?.GetValue<bool>()==true;
-            form.Children.Clear();readers.Clear();
+            form.Children.Clear();readers.Clear();retained.Clear();
+            var previousVersions = versions?.Values;
+            versions = null;
+            var saved = subtask ? null : JiraCreateHistory.Load(accountName).Last;
             foreach(var pair in (meta["fields"] as JsonObject)??new JsonObject())
             {
                 if(pair.Key is "project" or "issuetype" or "parent" || pair.Value is null)continue;
@@ -401,6 +405,18 @@ internal sealed partial class IslandWindow
                 if (rule is { Visible: false } && !required) continue;
                 required |= rule?.Required == true;
                 string initial = rule?.DefaultValue ?? "";
+                label = pair.Key switch { "customfield_10108"=>"开发人","customfield_10109"=>"测试人","customfield_10202"=>"设计人",_=>label };
+                initial = pair.Key switch
+                {
+                    "customfield_10108" => saved?.Developer ?? (initial.Length>0?initial:accountName),
+                    "customfield_10109" => saved?.Tester ?? initial,
+                    "customfield_10202" => saved?.Designer ?? (initial.Length>0?initial:accountName),
+                    "customfield_10302" => saved?.DesignDate?.ToString("yyyy-MM-dd") ?? initial,
+                    "customfield_10205" => saved?.DevelopmentDate?.ToString("yyyy-MM-dd") ?? initial,
+                    "customfield_16100" when initial.Length==0 => "否",
+                    "customfield_19100" when initial.Length==0 => "h6-海鼎多业态商业自动化管理软件",
+                    _ => initial
+                };
                 var inherited = parentFields?[pair.Key];
                 if (initial.Length == 0 && pair.Key is "customfield_10204" or "customfield_12914" or "fixVersions")
                 {
@@ -419,7 +435,29 @@ internal sealed partial class IslandWindow
                         ? throw new InvalidOperationException("请填写任务主题。") : subject.Text.Trim();
                     continue;
                 }
-                if (options.Length > 0 && schema == "array")
+                if (pair.Key=="fixVersions")
+                {
+                    versions = new JiraPicker("输入解决版本，回车选择，可多选");
+                    var list = options.Select(o => new JiraOption(JiraClient.Text(o["id"]),JiraClient.Text(o["name"]??o["value"]))).ToArray();
+                    if (list.Length==0)
+                        list = await client.CreateVersions(creationProject,_lifetime.Token);
+                    versions.Options(list);
+                    var defaults = previousVersions ?? (!changedProject && saved?.Project==creationProject ? saved.Versions : initial.Split(','));
+                    versions.Set(list.Where(o=>defaults.Contains(o.Id)||defaults.Contains(o.Label)));
+                    editor=versions;
+                    readers[pair.Key]=()=>versions.Pending ? throw new ArgumentException("请从候选列表选择解决版本。") :
+                        versions.Values.Length>0 ? versions.Values.Select(id=>new{id}).ToArray() : null;
+                }
+                else if(pair.Key=="customfield_19100")
+                {
+                    string projectId=JiraClient.Text(JiraClient.Items(meta["fields"]?["project"]?["allowedValues"]).FirstOrDefault()?["id"]);
+                    var products = await client.StandardProducts(projectId,issueType,_lifetime.Token,useCache:true);
+                    var select = new AutoCompleteBox { ItemsSource=products, MinimumPrefixLength=0, FilterMode=AutoCompleteFilterMode.Contains,
+                        Text=initial,Watermark="搜索标准产品" };
+                    editor=select;
+                    readers[pair.Key]=()=>string.IsNullOrWhiteSpace(select.Text)?null:select.Text.Trim();
+                }
+                else if (options.Length > 0 && schema == "array")
                 {
                     var choices = new ListBox { MaxHeight = 140, SelectionMode = SelectionMode.Multiple };
                     var values = options.Select(option => new JiraOption(JiraClient.Text(option["id"]),
@@ -442,6 +480,8 @@ internal sealed partial class IslandWindow
                 else
                 {
                     var input=new TextBox{Text=initial,Watermark=schema=="array"?"逗号分隔；选项填 ID":schema=="date"?"yyyy-MM-dd":label,AcceptsReturn=pair.Key=="description",MinHeight=pair.Key=="description"?90:32};editor=input;
+                    if (pair.Key is "customfield_10108" or "customfield_10109" or "customfield_10202" or "customfield_10302" or "customfield_10205")
+                        retained[pair.Key] = input;
                     readers[pair.Key]=()=>
                     {
                         if(string.IsNullOrWhiteSpace(input.Text))return null;
@@ -479,6 +519,16 @@ internal sealed partial class IslandWindow
                     foreach (var (id, read) in readers) if (read() is { } value) fields[id] = value;
                     createdKey = await client.Create(fields);
                     submit!.Content = $"重试关联 {createdKey}";
+                    string Value(string id)=>retained.GetValueOrDefault(id)?.Text?.Trim()??"";
+                    DateTime? Date(string id)=>DateTime.TryParse(Value(id),out var value)?value:null;
+                    if (!subtask)
+                    {
+                        last = new JiraLastEntry(DateTimeOffset.UtcNow,creationProject,versions?.Values??[],
+                            Value("customfield_10108"),Value("customfield_10109"),Value("customfield_10202"),
+                            Date("customfield_10302"),Date("customfield_10205"));
+                        try { (JiraCreateHistory.Load(accountName) with {Last=last}).Save(accountName); }
+                        catch(Exception ex) { feedback.Text = $"已建单，记录保存失败。{FriendlyError(ex)}"; }
+                    }
                 }
                 if (demandKey.Length > 0)
                 {
@@ -491,12 +541,21 @@ internal sealed partial class IslandWindow
                         throw new IOException($"已创建 {createdKey}，需求关联未确认，可在当前表单重试。{FriendlyError(error)}");
                     }
                 }
-                if (_jiraDraft == draft) _jiraDraft = null;
-                _jiraCreateWindow?.Close();
-                SelectPage("Jira 任务");
-                _status.Text = $"已创建 {createdKey}";
+                form.Children.Clear();
+                form.Children.Add(Text($"已创建 {createdKey}",16));
+                form.Children.Add(Row(Primary("新建下一单",()=>
+                {
+                    createdKey=null;subject.Text=demand.Text=parent.Text="";
+                    form.Children.Clear();feedback.Text="";changedProject=false;
+                    versions=null;
+                    readFields.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+                }),Flat("返回任务列表",()=>
+                {
+                    _jiraDraft=null;_jiraCreateWindow?.Close();SelectPage("Jira 任务");
+                })));
             });form.Children.Add(submit);
-        }));
+        });
+        draft.Children.Add(readFields);
         taskInfo.Children.Add(form);
         draft.Children.Add(feedback);
         return _jiraDraft = draft;

@@ -82,22 +82,4 @@ internal sealed class ClaudeModelUsage
         foreach (var old in cache.Keys.Where(k => !current.Contains(k)).ToArray()) cache.Remove(old);
         return unique.Values.OrderByDescending(p=>p.At).ToArray();
     }
-
-#if WINDOWS
-    internal static QuotaAccountStatus[] Attach(QuotaAccountStatus[] statuses, ModelTokens[] points)
-    {
-        if (points.Length == 0) return statuses;
-        var deepSeek = points.Where(p => p.Model.Contains("deepseek",StringComparison.OrdinalIgnoreCase)).ToArray();
-        foreach (var service in new[] { "Claude", "DeepSeek" })
-        {
-            var rows = service == "Claude" ? points : deepSeek;
-            if (rows.Length == 0) continue;
-            int index = Array.FindIndex(statuses,a=>a.Service==service);
-            if (index < 0) continue;
-            var a = statuses[index];
-            statuses[index] = a with { Tokens = rows, Summary = a.Service == "Claude" && a.Summary == "未知" ? rows[0].Model : a.Summary };
-        }
-        return statuses;
-    }
-#endif
 }

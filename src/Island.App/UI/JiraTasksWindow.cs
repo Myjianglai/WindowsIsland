@@ -47,7 +47,7 @@ internal sealed class JiraTasksWindow : Window
         UseLayoutRounding = true;
         IslandTheme.AttachWindow(this, preferences);
         var view = new JiraTasksView(addToTodo);
-        Content = view;
+        Content = view.Loading.Wrap(view);
         Closed += (_, _) => { view.Close(); _openWindow = null; };
     }
 }
@@ -55,6 +55,7 @@ internal sealed class JiraTasksWindow : Window
 internal sealed partial class JiraTasksView : DockPanel
 {
     private const int PageSize = 50;
+    internal JiraLoadingPanel Loading { get; } = new();
     private readonly JiraMultiFilter _project = new("项目", "按项目代号或名称筛选并选择");
     private readonly JiraMultiFilter _type = new("问题类型", "按类型名称筛选并选择");
     private readonly JiraMultiFilter _statusFilter = new("状态", "按状态名称筛选并选择");
@@ -91,7 +92,7 @@ internal sealed partial class JiraTasksView : DockPanel
     private readonly ComboBox _jiraFavourites = QueryChoice("选择 Jira 收藏");
     private sealed record SavedQuery(string Name, string Jql, string Category = "未分类", int Uses = 0);
 
-    private static string QueryFile(string user) => "jira-saved-" + Convert.ToHexString(
+    internal static string QueryFile(string user) => "jira-saved-" + Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(user.Trim().ToUpperInvariant()))) + ".bin";
 
     private Grid CustomQueries()
@@ -136,6 +137,7 @@ internal sealed partial class JiraTasksView : DockPanel
         {
             string account = Account(), name = _queryName.Text.Trim(), jql = JiraQueryText.Validate(_jql.Text);
             if (name.Length is 0 or > 80) throw new ArgumentException("常用查询名称需为 1–80 个字符。");
+            using var loading = Loading.Begin("正在验证 JQL", "检查常用查询");
             await new JiraClient().ValidateQuery(jql, System.Threading.CancellationToken.None);
             if (Account() != account) throw new InvalidOperationException("Jira 账号已切换，请重试。");
             var existing=Read(account);
@@ -161,6 +163,7 @@ internal sealed partial class JiraTasksView : DockPanel
         var chooseFavourite = QueryRow(_jiraFavourites, "读取收藏", async () =>
         {
             string account = Account();
+            using var loading = Loading.Begin("正在读取 Jira", "加载收藏过滤器");
             var favourites = await new JiraClient().FavouriteFilters();
             if (Account() == account) _jiraFavourites.ItemsSource = favourites;
         });
@@ -169,6 +172,7 @@ internal sealed partial class JiraTasksView : DockPanel
             string account = Account();
             string input = reference.Text.Trim();
             if (input.Length == 0 && _jiraFavourites.SelectedItem is JiraSavedFilter selected) input = selected.Id;
+            using var loading = Loading.Begin("正在导入过滤器", "读取 Jira 查询条件");
             var filter = await new JiraClient().SavedFilter(input);
             if (Account() != account) throw new InvalidOperationException("Jira 账号已切换，请重试。");
             _jql.Text = filter.Jql;
@@ -427,7 +431,7 @@ internal sealed partial class JiraTasksView : DockPanel
         Children.Add(filters);
 
         var configureTotals = Button("自定义合计");
-        configureTotals.Click += (_, _) => EditTotals();
+        configureTotals.Click += async (_, _) => await EditTotals();
         var nav = new WrapPanel { Children = { configureTotals, _addTodo } };
         if (embedded) nav.Children.Add(_openIssue);
         nav.Children.Add(_previous);
@@ -621,211 +625,27 @@ internal sealed partial class JiraTasksView : DockPanel
 
     private void ShowMonthlyHours()
     {
-        var person = new JiraMultiFilter("统计人员", "输入 Jira 用户名或姓名并选择一人");
-        BindUserOptions(person, "customfield_10108");
-        var from = DateInput();
-        var to = DateInput();
-        var calculate = Button("计算", primary: true);
-        var result = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
-        result.SetResourceReference(TextBlock.ForegroundProperty, IslandTheme.Ink);
-        var projects = new JiraMultiFilter("项目", "可多选，留空时不限项目");
-        var types = new JiraMultiFilter("类型", "可多选，留空时按工时统计规则匹配类型");
-        var statuses = new JiraMultiFilter("状态", "可多选，清空后不限状态");
-        foreach (string status in new[] { "设计已审核", "设计完成", "开发完成", "测试完成", "已解决", "关闭" })
-            statuses.Add(new JiraOption(status, status));
-        var inputs = new StackPanel
-        {
-            Children =
-            {
-                new UniformGrid { Columns = 2, Children = { person, DateRange("统计区间", from, to) } },
-                new UniformGrid { Columns = 3, Children = { projects, types, statuses } }
-            }
-        };
-        var close = Button("关闭");
-        var toolbar = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Children = { calculate, close }
-        };
-        var grid = new DataGrid
-        {
-            AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
-            HeadersVisibility = DataGridHeadersVisibility.Column, SelectionMode = DataGridSelectionMode.Single,
-            EnableRowVirtualization = true, RowHeight = 32
-        };
-        ApplyGridTheme(grid);
-        AutomationProperties.SetName(grid, "纳入统计的 Jira 单据");
-        AddColumn("单号", nameof(JiraMonthlyHoursRow.Key), new DataGridLength(108));
-        AddColumn("类型", nameof(JiraMonthlyHoursRow.Type), new DataGridLength(88));
-        AddColumn("主题", nameof(JiraMonthlyHoursRow.Summary), new DataGridLength(1, DataGridLengthUnitType.Star));
-        grid.Columns.Add(StatusColumn(Resources["JiraTaskStatusCell"], 112));
-        AddColumn("开发工时", nameof(JiraMonthlyHoursRow.Development), new DataGridLength(90), hours: true);
-        AddColumn("设计工时", nameof(JiraMonthlyHoursRow.Design), new DataGridLength(90), hours: true);
-        AddColumn("测试工时", nameof(JiraMonthlyHoursRow.Test), new DataGridLength(90), hours: true);
-        AddColumn("合计工时", nameof(JiraMonthlyHoursRow.Total), new DataGridLength(90), hours: true);
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12), Children = { inputs, toolbar } };
-        SetDock(header, Dock.Top);
-        var totals = new StackPanel();
-        var configure = Button("自定义合计");
-        configure.Margin = new Thickness(12, 0, 0, 0);
-        configure.VerticalAlignment = VerticalAlignment.Center;
-        SetDock(configure, Dock.Right);
-        var summary = new DockPanel { Children = { configure, new ScrollViewer { Content = totals,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 108, VerticalAlignment = VerticalAlignment.Center } } };
-        var footer = new Border { Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(12, 8, 12, 8),
-            CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
-            Child = new StackPanel { Children = { summary, result } } };
-        footer.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessagePanel);
-        footer.SetResourceReference(Border.BorderBrushProperty, IslandTheme.Edge);
-        var resultStyle = new Style(typeof(TextBlock));
-        var hideEmpty = new Trigger { Property = TextBlock.TextProperty, Value = "" };
-        hideEmpty.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed));
-        resultStyle.Triggers.Add(hideEmpty);
-        result.Style = resultStyle;
-        SetDock(footer, Dock.Bottom);
-        header.Margin = new Thickness(0);
-        var inputScroll = new ScrollViewer { Content = header, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0,0,0,12) };
-        SetDock(inputScroll, Dock.Top);
-        var layout = new DockPanel { Margin = new Thickness(16), Children = { inputScroll, footer, grid } };
-        layout.SizeChanged += (_, e) => inputScroll.MaxHeight = Math.Max(84, e.NewSize.Height * .46);
         var owner = Window.GetWindow(this);
+        var report = new JiraMonthlyReport();
+        ApplyGridTheme(report.Table);
+        var loading = new JiraLoadingPanel().Wrap(report);
         var dialog = new Window
         {
-            Title = "计算本月工时", Owner = owner,
+            Title = "计算本月工时", Owner = owner, Content = loading,
             WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
-            Width = Math.Min(1000, SystemParameters.WorkArea.Width), Height = Math.Min(700, SystemParameters.WorkArea.Height),
-            MinWidth = 640, MinHeight = 360, ShowInTaskbar = owner is null, Content = layout,
+            Width = Math.Min(1140, SystemParameters.WorkArea.Width), Height = Math.Min(900, SystemParameters.WorkArea.Height),
+            MinWidth = 660, MinHeight = 510, ShowInTaskbar = owner is null,
             FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), UseLayoutRounding = true
         };
-        dialog.Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("/Island;component/UI/JiraChrome.xaml", UriKind.Relative)
-        });
         IslandTheme.AttachWindow(dialog, IslandPreferences.Load());
-
-        var file = _username is { Length: > 0 } user ? "monthly-" + QueryFile(user) : null;
-        MonthlyTotalRule[] rules = [MonthlyTotalRule.Default];
-        try
-        {
-            if (file != null && LocalDataStore.ReadProtected<MonthlyTotalRule[]>(file) is { Length: > 0 } saved)
-                rules = saved;
-        }
-        catch (Exception) { result.Text = "无法加载月度合计设置，已使用默认项目。"; }
-        void RenderTotals()
-        {
-            totals.Children.Clear();
-            if (grid.ItemsSource is not JiraMonthlyHoursRow[] rows)
-            {
-                totals.Children.Add(DashboardText("计算后显示工时合计"));
-                return;
-            }
-            for (int i = 0; i < rules.Length; i++)
-            {
-                var rule = rules[i];
-                var line = new WrapPanel();
-                if (rules.Length > 1 || rule.Name.Length > 0 || rule.Types.Length > 0 || rule.Statuses.Length > 0)
-                {
-                    var name = DashboardText(rule.Name.Length > 0 ? rule.Name : $"分组 {i + 1}", 13, true);
-                    name.Margin = new Thickness(0, 5, 12, 5);
-                    name.ToolTip = $"类型：{(rule.Types.Length > 0 ? rule.Types : "全部")} · 状态：{(rule.Statuses.Length > 0 ? rule.Statuses : "全部")}";
-                    line.Children.Add(name);
-                }
-                foreach (var value in rule.Calculate(rows)) line.Children.Add(TotalBadge(value));
-                totals.Children.Add(line);
-            }
-        }
-        RenderTotals();
-        configure.Click += (_, _) =>
-        {
-            if (file == null) { result.Text = "请先登录 Jira 再设置合计。"; return; }
-            if (EditMonthlyTotals(dialog, file, rules) is { } updated)
-            {
-                rules = updated;
-                RenderTotals();
-            }
-        };
-        var today = DateTime.Today;
-        var month = new DateTime(today.Year, today.Month, 1);
-        from.SelectedDate = month.AddMonths(-1).AddDays(25);
-        to.SelectedDate = month.AddDays(24);
-        if (_developer.Values is [var developer]) person.Add(new JiraOption(developer, developer));
-        else if (_developer.Values.Length == 0 && _username is { Length: > 0 } username)
-            person.Add(new JiraOption(username, username));
-        person.SelectionChanged += ClearResults;
-        projects.SelectionChanged += ClearResults;
-        types.SelectionChanged += ClearResults;
-        statuses.SelectionChanged += ClearResults;
-        from.SelectedDateChanged += (_, _) => ClearResults();
-        to.SelectedDateChanged += (_, _) => ClearResults();
-        using var lifetime = new CancellationTokenSource();
-        var cancellation = lifetime.Token;
-        dialog.Closed += (_, _) => lifetime.Cancel();
-        dialog.Loaded += async (_, _) => await Task.WhenAll(
-            LoadOptions(projects, "project"), LoadOptions(types, "issuetype"), LoadOptions(statuses, "status"));
-        close.Click += (_, _) => dialog.Close();
-        calculate.Click += async (_, _) =>
-        {
-            if (person.Values is not [var username])
-            {
-                result.Text = "请选择一位统计人员。";
-                return;
-            }
-            if (from.SelectedDate is not DateTime start || to.SelectedDate is not DateTime end ||
-                start > end || end.Date == DateTime.MaxValue.Date)
-            {
-                result.Text = "请选择有效的统计区间。";
-                return;
-            }
-            inputs.IsEnabled = calculate.IsEnabled = false;
-            grid.ItemsSource = null;
-            totals.Children.Clear();
-            result.Text = "正在从 Jira 计算工时…";
-            try
-            {
-                var rows = await new JiraClient().MonthlyTaskHours(username, start, end,
-                    projects.Values, types.Values, statuses.Values, cancellation);
-                cancellation.ThrowIfCancellationRequested();
-                grid.ItemsSource = rows;
-                result.Text = rows.Length == 0 ? "没有符合条件的单据。" : "";
-                RenderTotals();
-            }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (Exception ex) { result.Text = $"工时计算失败。{ex.Message}"; }
-            finally
-            {
-                inputs.IsEnabled = calculate.IsEnabled = true;
-            }
-        };
+        BindUserOptions(report.Person, "customfield_10108");
+        var login = _username ?? JiraCredentials.Load()?.Username;
+        var initial = _developer.Values is [var developer] ? developer : login;
+        report.Initialize(dialog, loading, login, initial);
         dialog.ShowDialog();
-
-        async Task LoadOptions(JiraMultiFilter control, string endpoint)
-        {
-            try
-            {
-                var options = await new JiraClient().TaskFilterOptions(endpoint, cancellation);
-                if (!cancellation.IsCancellationRequested) control.Options(options);
-            }
-            catch (Exception ex)
-            {
-                if (!cancellation.IsCancellationRequested) control.Notice($"选项加载失败。{ex.Message}");
-            }
-        }
-
-        void ClearResults()
-        {
-            grid.ItemsSource = null;
-            result.Text = "";
-            RenderTotals();
-        }
-
-        void AddColumn(string title, string property, DataGridLength width, bool hours = false)
-        {
-            var binding = new Binding(property) { TargetNullValue = "—" };
-            if (hours) binding.StringFormat = "G29";
-            grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = binding, Width = width });
-        }
     }
 
-    private static MonthlyTotalRule[]? EditMonthlyTotals(Window owner, string file, MonthlyTotalRule[] current)
+    internal static MonthlyTotalRule[]? EditMonthlyTotals(Window owner, string file, MonthlyTotalRule[] current)
     {
         var window = new Window
         {
@@ -1062,8 +882,8 @@ internal sealed partial class JiraTasksView : DockPanel
 
     private async Task Load(string? jql, int offset, JiraTaskFilter? basic = null)
     {
-        jql ??= basic?.ToJql();
-        if (_busy || jql is null) return;
+        if (_busy || (jql is null && basic is null)) return;
+        using var loading = Loading.Begin("正在查询 Jira 任务", $"加载第 {offset / PageSize + 1} 页");
         _busy = true;
         _sync.Text = "●  同步中";
         _sync.SetResourceReference(TextBlock.ForegroundProperty,IslandTheme.Muted);
@@ -1072,12 +892,14 @@ internal sealed partial class JiraTasksView : DockPanel
         try
         {
             var client = new JiraClient();
+            jql ??= await client.TaskJql(basic!);
             var columns = _rules.Values.Where(rule => rule.Visible && !JiraFieldSettings.DefaultColumns.Contains(rule.Id))
                 .Select(rule => rule.Id).ToArray();
             var page = await client.SearchTasks(jql, offset, PageSize, columns);
             if (offset > 0 && page.Tasks.Length == 0)
             {
                 offset = page.Total == 0 ? 0 : ((page.Total - 1) / PageSize) * PageSize;
+                loading.Report($"加载第 {offset / PageSize + 1} 页");
                 page = await client.SearchTasks(jql, offset, PageSize, columns);
             }
             _appliedJql = jql;
@@ -1103,13 +925,17 @@ internal sealed partial class JiraTasksView : DockPanel
         finally { _busy = false; UpdateButtons(); }
     }
 
-    private void EditTotals()
+    private async Task EditTotals()
     {
         if (_username is not { } account) { _feedback.Text = "请先登录 Jira。"; return; }
         var dialog = CreateTotalsDialog(account, IslandPreferences.Load(), _totalFields.ToArray());
         dialog.Owner = Window.GetWindow(this);
         if (dialog.ShowDialog() == true && _appliedJql is { } applied && !_closed)
-            _ = UpdateTotals(new JiraClient(), applied, _total);
+        {
+            using var loading = Loading.Begin("正在计算合计", $"汇总 {_total} 张匹配的任务单");
+            try { await UpdateTotals(new JiraClient(), applied, _total); }
+            catch (Exception ex) { _feedback.Text = $"合计加载失败。{ex.Message}"; }
+        }
     }
 
     private readonly List<JiraTotalField> _totalFields = [];
@@ -1337,7 +1163,7 @@ internal sealed partial class JiraTasksView : DockPanel
         }
     }
 
-    private static FrameworkElement DateRange(string label, DatePicker from, DatePicker to)
+    internal static FrameworkElement DateRange(string label, DatePicker from, DatePicker to)
     {
         AutomationProperties.SetName(from, label + "开始");
         AutomationProperties.SetName(to, label + "结束");
@@ -1528,7 +1354,7 @@ internal sealed partial class JiraTasksView : DockPanel
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 
-    private static DatePicker DateInput()
+    internal static DatePicker DateInput()
     {
         var picker = new DatePicker { SelectedDateFormat = DatePickerFormat.Short };
         picker.SetResourceReference(StyleProperty, "JiraFormDate");

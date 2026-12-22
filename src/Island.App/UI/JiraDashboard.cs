@@ -262,6 +262,7 @@ internal sealed partial class JiraTasksView
     {
         if (_appliedJql is not { } query || _busy) { info.Text = "请先在全部任务中完成查询，再点击刷新。"; return; }
         var rows = new List<JiraTaskRow>();
+        using var loading = Loading.Begin($"正在加载{Sections[index]}", "读取全部匹配的任务");
         try
         {
             var client = new JiraClient();
@@ -271,6 +272,7 @@ internal sealed partial class JiraTasksView
                 if (_closed || generation != _generation) return;
                 rows.AddRange(page.Tasks);
                 info.Text = $"正在加载 {rows.Count} / {page.Total}";
+                loading.Report($"已读取 {rows.Count} / {page.Total} 张任务单");
                 if (rows.Count >= page.Total) break;
                 if (page.Tasks.Length == 0) throw new InvalidOperationException("结果已变化，请刷新后重试。");
             }
@@ -565,7 +567,7 @@ internal sealed partial class JiraTasksView
         }
         catch (Exception ex) { message.Text = ex.Message; }
     }
-    private static Border TotalBadge(JiraTotalValue value)
+    internal static Border TotalBadge(JiraTotalValue value)
     {
         int n = Array.IndexOf(JiraTotalGroup.Labels, value.Label);
         int kind = value.Label == "合计工时" ? 4 : n < 0 || n == 6 ? 3 : n % 3;

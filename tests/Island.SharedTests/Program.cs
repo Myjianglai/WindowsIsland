@@ -1,4 +1,5 @@
 using Island.Mac;
+using Island.Core.Events;
 using Island.App.Persistence;
 using Island.App.Providers;
 using System.Text.Json.Nodes;
@@ -10,6 +11,29 @@ Environment.SetEnvironmentVariable("QWEN_CONFIG_DIR",Path.Combine(Environment.Ge
 Environment.SetEnvironmentVariable("WORKBUDDY_CONFIG_DIR",Path.Combine(Environment.GetEnvironmentVariable("ISLAND_DATA_DIRECTORY")!,"workbuddy"));
 int checks=0;
 void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
+{
+    var at = new DateTimeOffset(2026,12,22,1,0,0,TimeSpan.Zero);
+    var flash = new ModelTokens("deepseek-v4-flash",at,900000,1000000,1000000,100000);
+    var pro = flash with { Model = "deepseek-v4-pro", At = at.AddHours(3) };
+    var claude = flash with { Model = "claude" };
+    Check(DeepSeekUsage.Estimate([flash,pro]) == 10.04m + 18.15m,"DeepSeek 北京高峰、午间及缓存分层计价");
+    Check(DeepSeekUsage.Estimate([flash with { At = at.AddDays(4) }]) == 5.02m,"DeepSeek 周末空闲价");
+    Check(DeepSeekUsage.Estimate([flash,flash with { Model = "deepseek-unknown" }]) == null,"未知价格不显示部分合计");
+    var t = at.ToUnixTimeSeconds();
+    QuotaPoint[] samples = [new(t-1,20),new(t,10),new(t+1,8),new(t+2,18),new(t+3,17.5),new(t+4,16)];
+    Check(DeepSeekUsage.Spending(samples,at,at.AddSeconds(3)) == 2.5m,"仅累计区间内下降，剔除充值");
+    Check(DeepSeekUsage.Spending(samples,at,at) == null,"单个采样无法推算消费");
+    var ds = new QuotaAccountStatus("DeepSeek","DS","Blue",false,"未知",[]);
+    var cc = ds with { Service = "Claude" };
+    var other = flash with { Model = "custom-model" };
+    var split = DeepSeekUsage.Attach([ds,cc],[flash,claude,pro,other]);
+    Check(split[0].Tokens!.SequenceEqual([flash,pro]) && split[1].Tokens!.SequenceEqual([flash,claude,pro,other]),"Claude Code 包含全部模型，DeepSeek 仅显示对应调用");
+    Check(DeepSeekUsage.Attach([cc,ds],[flash])[0].Tokens!.Single() == flash,"仅使用 DeepSeek 时也显示在 Claude Code");
+    Check(DeepSeekUsage.Attach([cc,ds],[other])[1].Tokens == null,"其他模型不进入 DeepSeek");
+    var multi = DeepSeekUsage.Attach([ds,ds,cc],[flash]);
+    Check(multi.Length == 4 && multi.Take(2).All(x=>x.Tokens == null) && multi[2].Tokens!.Single() == flash && multi[3].Tokens!.Count == 1,"多账户只展示一次本机调用");
+    Check(DeepSeekUsage.Attach([],[flash]).Single().Service == "DeepSeek","无账户仍显示本机 DeepSeek");
+}
 foreach(var preset in Island.Core.IslandDesign.Themes)
     Check(Island.Core.DesignEditor.Import(Island.Core.DesignEditor.Export(preset))==preset,"主题导入导出 "+preset.Name);
 Island.Core.ReleaseReminderSettings? savedReminder=null;
@@ -57,6 +81,12 @@ Check(MonthlyTotalRule.Default.Calculate(monthlyExamples).Select(v=>v.Number).Se
 var monthlyGroup=new MonthlyTotalRule("开发组","开发，Sub-开发","关闭, 测试完成",["计划设计","合计工时"]);
 Check(monthlyGroup.Calculate(monthlyExamples).Select(v=>v.Number).SequenceEqual(new[]{1.5m,6.75m}),"月度分组筛选和隐藏分项不改变总数");
 Check(monthlyGroup.Calculate([]).All(v=>v.Number==0),"月度空分组合计为零");
+Check(MonthlyWorkStandard.Weekdays(new(2026,11,26),new(2026,12,25))==22,"跨月工作日含首尾");
+Check(MonthlyWorkStandard.Weekdays(new(2026,12,19),new(2026,12,20))==0,"纯周末无工作日");
+Check(MonthlyWorkStandard.Weekdays(new(2026,12,21),new(2026,12,21))==1,"单个工作日");
+Check(new MonthlyWorkStandard(21.5m,8.5m).Target==182.75m,"支持半天假和每日 8.5 小时");
+Check(new MonthlyWorkStandard(23,7).Completion(161)==1,"加班一天且每日 7 小时");
+Check(new MonthlyWorkStandard(0,8).Completion(2)==null,"工作日为零不计算达成率");
 var releases=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"T-1","fields":{"fixVersions":[{"name":"v1、补丁","released":true,"releaseDate":"2026-11-01"},{"name":"v2","released":false}]}}""")!);
 Check(releases.Releases is [{Name:"v1、补丁",Date:"2026-11-01",Released:true},{Name:"v2",Released:false}],"发布看板保留多版本边界、日期和发布状态");
 var row=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"TEST-1","fields":{"summary":"示例","status":{"name":"开发中","statusCategory":{"key":"indeterminate"}},"project":{"key":"TEST"},"issuetype":{"name":"开发"},"customfield_10110":2.5,"customfield_10300":1.5}}""")!);
@@ -130,6 +160,23 @@ Check(CalendarStore.ShouldRemind(message,message.Start.AddMinutes(-2)),"日程�
 Check(!CalendarStore.ShouldRemind(message,message.Start.AddMinutes(-1)),"同一日程不重复提醒");
 LocalDataStore.WriteProtected("test.bin",new[]{"持久化","验证"});
 Check(LocalDataStore.ReadProtected<string[]>("test.bin") is {Length:2},"macOS 原子保存可读回");
+var lastCreate = new JiraLastEntry(DateTimeOffset.UtcNow.AddDays(-8), "HB", ["12","34"], "dev","qa","design",
+    new DateTime(2026,12,22), new DateTime(2026,12,24));
+new JiraCreateHistory(Last:lastCreate).Save("creator-a");
+var retained = JiraCreateHistory.Load("creator-a");
+Check(retained is {Days:0,Last:{Project:"HB",Versions:["12","34"],Developer:"dev",Tester:"qa",Designer:"design"}},
+    "默认不自动清理，保留项目、多个版本和三位人员");
+Check(retained.Last?.DesignDate == lastCreate.DesignDate && retained.Last?.DevelopmentDate == lastCreate.DevelopmentDate,
+    "建单记录还原计划设计和开发完成日期");
+Check(JiraCreateHistory.Load("creator-b").Last is null,"建单记录按账号隔离");
+var weekly = retained with { Days = 7 };
+Check(!weekly.Expired(lastCreate.SavedAt.AddDays(7).AddTicks(-1)) && weekly.Expired(lastCreate.SavedAt.AddDays(7)),
+    "从成功建单时起满指定天数后过期");
+weekly.Save("creator-a");
+Check(JiraCreateHistory.Load("creator-a") is { Days:7, Last:null },"缩短保留期限立即清理过期记录");
+new JiraCreateHistory(7,lastCreate with {SavedAt=DateTimeOffset.UtcNow}).Save("creator-a");
+(JiraCreateHistory.Load("creator-a") with { Last = null }).Save("creator-a");
+Check(JiraCreateHistory.Load("creator-a") is { Days:7, Last:null },"手动清理保留清理周期");
 Check(BatteryStatus.Parse("80%; AC attached; not charging present: true").Summary=="80% · 已接电源","接电未充电只显示简短中文状态");
 Check(BatteryStatus.Parse("50%; charging; 1:20 remaining").State=="充电中","识别充电状态");
 Check(BatteryStatus.Parse("50%; discharging; 2:00 remaining").State=="使用电池","识别放电状态");
@@ -421,10 +468,25 @@ var devComponents=devOptions.Components(december);
 Check(devComponents.Length==2&&devComponents[0].Field=="customfield_10300"&&devComponents[1].Field=="customfield_10110","开发岗位汇总设计与开发的计划工时");
 Check(devComponents[0].PlannedJql.Contains("cf[10202] = currentUser()")&&devComponents[1].PlannedJql.Contains("cf[10108] = currentUser()"),"设计与开发分别按对应负责人分配");
 Check(devComponents.All(c=>c.PlannedJql.Contains("< \"2026-12-26\"")),"查询使用半开日期区间，包含25日全天");
+using (var productsHttp = new HttpClient(new JiraTestHandler(_ =>
+    "validvaluescustomfield_19100<select><option>其他字段</option></select>" + new string(' ', 20000) +
+    "<select id='validvaluescustomfield_19100'><option>A &amp; B</option>" + new string(' ', 20000) +
+    "<option>h6</option></select><select><option>其他选项</option></select>")) { BaseAddress = new Uri(JiraClient.Site+"/") })
+{
+    var productsClient = new JiraClient(new JiraCredentials("u","fixture-only"), productsHttp);
+    Check(await productsClient.StandardProducts("1","2") is ["A & B","h6"], "跨块读取完整标准产品列表，忽略其他字段");
+}
 using (var monthlyHttp = new HttpClient(new JiraTestHandler(request =>
 {
     if (request.RequestUri!.AbsolutePath.EndsWith("/issuetype")) return """[{"id":"1","name":"开发"}]""";
+    if (request.RequestUri.AbsolutePath.EndsWith("/status")) return """
+        [{"id":"6","name":"关闭"},{"id":"10101","name":"关闭"},{"id":"5","name":"已解决"},
+         {"id":"11600","name":"已解决"},{"id":"4","name":"重新打开"},{"id":"11300","name":"重新打开"},
+         {"id":"10003","name":"开发完成"}]
+        """;
     var query = Uri.UnescapeDataString(request.RequestUri.Query);
+    if (query.Contains("issuetype in") && !query.Contains("status in (\"6\", \"10101\", \"5\", \"11600\")"))
+        throw new Exception("月工时没有覆盖全部同名状态");
     if (query.Contains("cf[10109]") && !(query.Contains("cf[10201]") && query.Contains("2026-12-01") &&
         query.Contains("2027-01-01") && query.Contains("project in") && query.Contains("status in") && query.Contains("customfield_10200")))
         throw new Exception("测试工时筛选不完整");
@@ -432,7 +494,11 @@ using (var monthlyHttp = new HttpClient(new JiraTestHandler(request =>
 })) { BaseAddress = new Uri(JiraClient.Site+"/") })
 {
     var monthlyClient = new JiraClient(new JiraCredentials("u","fixture-only"),monthlyHttp);
-    var items = await monthlyClient.MonthlyTaskHours("u",new DateTime(2026,12,1),new DateTime(2026,12,31),["T"],["1"],["Closed"],default);
+    var byStatus = new JiraTaskFilter([],[],["重新打开","关闭","开发完成","6","Resolved"],[],[],[]);
+    Check((await monthlyClient.TaskJql(byStatus)).Contains("status in (\"4\", \"11300\", \"6\", \"10101\", \"10003\", \"Resolved\")"),
+        "任务列表展开同名状态，去重并保留英文别名");
+    Check(!(await monthlyClient.TaskJql(byStatus with { Status = [] })).Contains("status"),"清空状态后不限制任务列表");
+    var items = await monthlyClient.MonthlyTaskHours("u",new DateTime(2026,12,1),new DateTime(2026,12,31),["T"],["1"],["关闭","已解决"],default);
     Check(items.Length == 1 && items[0].Test == 3.5m && items[0].Total == 6.5m,"同一单据合并三个岗位，测试只取计划工时");
     var totals = await monthlyClient.TaskTotals("project = T",JiraTotalGroup.Defaults,false,default);
     Check(totals.Single().Values.Last() == new JiraTotalValue("计划测试",3.5m,"h"),"全部筛选结果合计计划测试工时");

@@ -90,7 +90,18 @@ internal static class QuotaDisplay
                 bool deepSeek = account.Service == "DeepSeek";
                 long total = account.Tokens!.Where(t => (deepSeek || t.Model == model) && t.At >= DateTimeOffset.UtcNow.AddDays(-7)).Sum(t => t.Input + t.Output);
                 tokenHint = $"{(deepSeek ? "Claude Code 调用 DeepSeek" : model)} · 近 7 天 {total:N0} Token（不含缓存）";
-                amount = (amount == "—" ? "" : amount + " · ") + TokenCount(total) + " Token";
+                if (deepSeek)
+                {
+                    var estimate = DeepSeekUsage.Estimate(account.Tokens!.Where(t => t.At >= DateTimeOffset.UtcNow.AddDays(-7)));
+                    tokenHint += " · 预估 " + DeepSeekUsage.Money(estimate) + "（不另计）";
+                }
+                if (!deepSeek || amount == "—") amount = (amount == "—" ? "" : amount + " · ") + TokenCount(total) + " Token";
+            }
+            if (account.Service == "DeepSeek" && account.Balances?.FirstOrDefault() is { } balance)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var spent = DeepSeekUsage.Spending(account.History?.GetValueOrDefault(balance.Currency) ?? [], now.AddDays(-7), now);
+                if (spent != null) amount += " · 近7天约耗 " + DeepSeekUsage.Money(spent,balance.Currency);
             }
             var value = ExpandedTabs.Label(amount, stacked ? 12 : 13,
                 amount == "—" ? IslandTheme.Muted : IslandTheme.Account(account.Color));
@@ -100,7 +111,8 @@ internal static class QuotaDisplay
             var info = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center, Children = { name, value } };
             var details = new List<string> { account.Service == caption ? caption : $"{account.Service} · {caption}",
-                tokenHint ?? (amount == "—" ? "暂无可用余额" : "剩余 " + amount) };
+                amount == "—" ? "暂无可用余额" : amount };
+            if (tokenHint != null) details.Add(tokenHint);
             foreach (var metric in account.Metrics ?? [])
             {
                 var reset = metric.Reset == null ? "" : " · " + ResetDate(metric.Reset, settings.Use24HourClock);

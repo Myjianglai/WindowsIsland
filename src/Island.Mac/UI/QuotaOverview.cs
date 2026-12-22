@@ -131,7 +131,16 @@ internal sealed partial class IslandWindow
             Entry(key,key.Split('/')[0],key,$"剩余 {100-slot.Used:0.#}%",_samples.Where(s=>s.Key==key),
                 $"已用 {slot.Used:0.#}%"+(slot.Reset is >0 and <253402300800?$" · 重置 {DateTimeOffset.FromUnixTimeSeconds(slot.Reset.Value).LocalDateTime:g}":""));
         foreach(var b in balances)
-            Entry(b.Key,b.Source,b.Name,b.Value,_samples.Where(x=>x.Key==b.Key),"剩余额度 · 按本机记录展示");
+        {
+            var history = _samples.Where(x=>x.Key==b.Key).ToArray();
+            var status = b.Value;
+            if (b.Key.StartsWith("DeepSeek/"))
+            {
+                var spent = DeepSeekUsage.Spending(history.Select(x=>new QuotaPoint(x.Time.ToUnixTimeSeconds(),x.Value)),since,DateTimeOffset.Now);
+                status = $"余额 {b.Value} · 消费估算 {DeepSeekUsage.Money(spent,b.Key.Split('/')[1])}";
+            }
+            Entry(b.Key,b.Source,b.Name,status,history,b.Source == "DeepSeek" ? "消费仅累计本机记录的余额下降" : "剩余额度 · 按本机记录展示");
+        }
         var credits=_credits.Where(p=>p.Time>=since.ToUnixTimeSeconds()).ToArray();
         if(credits.Length>0)Entry("workbuddy-local","WorkBuddy","WorkBuddy 本机用量",$"{credits.Sum(p=>p.Value):0.##} 积分",
             credits.Select(p=>new Sample("credit",DateTimeOffset.FromUnixTimeSeconds(p.Time),p.Value)),
@@ -139,8 +148,9 @@ internal sealed partial class IslandWindow
         foreach(var model in tokens.GroupBy(x=>x.Model))
         {
             var samples=model.GroupBy(x=>x.At.ToUnixTimeSeconds()/(_period==1?3600:86400)).Select(g=>new Sample(model.Key,g.Max(x=>x.At),g.Sum(x=>x.Input+x.Output)));
+            var estimate = DeepSeekUsage.IsDeepSeek(model.First()) ? " · 预估 " + DeepSeekUsage.Money(DeepSeekUsage.Estimate(model)) + "（不另计）" : "";
             Entry("model/"+model.Key,model.Key.Contains("deepseek")?"DeepSeek":"Claude","Claude Code · "+model.Key,
-                $"{model.Sum(x=>x.Input+x.Output):N0} Tokens",samples,
+                $"{model.Sum(x=>x.Input+x.Output):N0} Tokens" + estimate,samples,
                 $"{model.Count()} 次 · 输入 {model.Sum(x=>x.Input):N0} · 输出 {model.Sum(x=>x.Output):N0} · 缓存读取 {model.Sum(x=>x.CacheRead):N0} · 写入 {model.Sum(x=>x.CacheWrite):N0}");
         }
     }

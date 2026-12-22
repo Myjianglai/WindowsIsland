@@ -8,6 +8,23 @@ internal sealed partial class IslandWindow
 {
     private void RenderJiraCreateSettings()
     {
+        if (_jiraCredentials is { } login)
+        {
+            var retention = new NumericUpDown { Minimum=0, Maximum=3650, Width=110, Increment=1,
+                Value=JiraCreateHistory.Load(login.Username).Days };
+            AddSettingsRow("建单记录保留天数", Row(retention, Button("保存", () =>
+            {
+                var old=JiraCreateHistory.Load(login.Username);
+                (old with { Days=(int)(retention.Value??0) }).Save(login.Username);
+                SettingsFeedback("已保存保留天数。");
+            }), Button("清理上次记录",()=>
+            {
+                (JiraCreateHistory.Load(login.Username) with {Last=null}).Save(login.Username);
+                if (_draftAccount==login.Username) _clearDraftHistory?.Invoke();
+                SettingsFeedback("已清理上次建单记录。");
+            })));
+            AddSettingsNote("沿用项目、解决版本、开发人、测试人、设计人和计划日期。填 0 关闭自动清理。");
+        }
         var rules = JiraFieldPreferences.Load(true);
         var project = new TextBox { Text = "HB", Width = 100 };
         var type = new TextBox { Text = "开发", Width = 130 };

@@ -110,9 +110,11 @@ public partial class App : Application
             Shutdown();
             return;
         }
+        PluginCatalog.Current.Load();
         var window = new IslandWindow(OpenSettings, _quotas.Refresh,
             () => { OpenSettings(); _settings?.ShowMessageSettings?.Invoke(); },
-            () => { OpenSettings(); _settings?.ShowCalendarSettings?.Invoke(); });
+            () => { OpenSettings(); _settings?.ShowCalendarSettings?.Invoke(); },
+            item => { OpenSettings(); _settings?.ShowPluginSettings?.Invoke(item); });
         window.DockChanged += preferences =>
         {
             _settings?.SyncDock(preferences);
@@ -177,6 +179,10 @@ public partial class App : Application
             });
         };
         window.Show();
+        var pluginTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        pluginTimer.Tick += (_, _) => PluginCatalog.Current.Tick();
+        pluginTimer.Start();
+        PluginCatalog.Current.Tick();
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(8));
@@ -265,6 +271,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _chatAlerts?.Dispose();
+        PluginCatalog.Current.Stop();
         if (WorkMode.Registered) UnregisterHotKey(_hotkeyWindow, WorkHotkey);
         if (_hotkeyWindow != IntPtr.Zero) UnregisterHotKey(_hotkeyWindow, ClipboardHotkey);
         if (_savePreferences.IsEnabled) SavePreferences();
