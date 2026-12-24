@@ -31,7 +31,7 @@ internal sealed partial class IslandWindow
         var table = new StackPanel { Spacing = 5 };
         var totals = new StackPanel();
         var message = Muted("");
-        var rules = JiraQueryStore.MonthlyRules(account);
+        var (included,rules) = JiraQueryStore.MonthlyTotals(account);
         JiraMonthlyHoursRow[]? rows = null;
         MonthlyWorkStandard standard = new(0,8);
         bool descending = true;
@@ -69,7 +69,7 @@ internal sealed partial class IslandWindow
                 var item = Card(new StackPanel { Spacing=4, Children={Muted(title),Strong(value,null,21),note} });
                  item.Margin=new Thickness(0,0,6,6); cards.Children.Add(item);
             }
-            Metric("本月总工时",rows==null?"—":$"{total:0.##} h",Muted("开发 · 设计 · 测试"));
+            Metric("本月总工时",rows==null?"—":$"{total:0.##} h",Muted(included.Description));
             Metric("参与任务",rows==null?"—":$"{rows.Length} 项",Muted("按单号去重"));
             var goal = Row(Strong($"目标 {standard.Target:0.##} h",_prefs.Light?"#4856C9":"#B3BBFF",12));
             if (rate != null)
@@ -183,8 +183,7 @@ internal sealed partial class IslandWindow
             editor.IsVisible=false;Changed();
             var data=await client.MonthlyTaskHours(User(),start,end,project.Values,types.Values,status.Values,_lifetime.Token);
             if (_jiraCredentials!=login) return;
-            var total=data.Sum(x=>x.Total);
-            rows=data.Select(x=>x with { Share=total>0?x.Total/total:0 }).ToArray();
+            rows=JiraMonthlyHoursRow.Recalculate(data,included);
             message.Text=rows.Length==0?"没有符合条件的单据":$"{start:yyyy/MM/dd} 至 {end:yyyy/MM/dd} · 更新于 {DateTime.Now:HH:mm}";
             Render();
         });
@@ -202,8 +201,13 @@ internal sealed partial class IslandWindow
             Row(Flat("清空筛选 ×",()=>{project.Set([]);types.Set([]);status.Set([]);editor.IsVisible=false;}),Flat("重置全部",()=>Reset(false))),
             tags,editor}}));
         _body.Children.Add(message);
-        _body.Children.Add(Row(Strong("任务明细"),sort,Flat("自定义合计",()=>EditMonthlyRules(rules,updated=>
-            {JiraQueryStore.SaveMonthlyRules(account,updated);rules=updated;Render();}))));
+        _body.Children.Add(Row(Strong("任务明细"),sort,Flat("自定义合计",()=>EditMonthlyRules(new(included,rules),updated=>
+        {
+            JiraQueryStore.SaveMonthlyTotals(account,updated);
+            (included,rules)=updated;
+            if (rows != null) rows=JiraMonthlyHoursRow.Recalculate(rows,included);
+            Render();
+        }))));
         _body.Children.Add(new ScrollViewer{Content=table,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled});
         _body.Children.Add(totals);
@@ -233,11 +237,17 @@ internal sealed partial class IslandWindow
         }
     }
 
-    private void EditMonthlyRules(MonthlyTotalRule[] rules,Action<MonthlyTotalRule[]> save)
+    private void EditMonthlyRules(MonthlyTotalSettings current,Action<MonthlyTotalSettings> save)
     {
         var panel=new StackPanel { Spacing=8,Margin=new Thickness(14) };
         var groups=new StackPanel { Spacing=8 };
         var window=new Window { Title="自定义合计",Width=590,Height=440,Content=new ScrollViewer{Content=panel} };
+        var design = new CheckBox { Content="设计工时", IsChecked=current.Included.Design };
+        var development = new CheckBox { Content="开发工时", IsChecked=current.Included.Development };
+        var test = new CheckBox { Content="测试工时", IsChecked=current.Included.Test };
+        panel.Children.Add(Row(Text("计入合计"),design,development,test));
+        panel.Children.Add(Muted("勾选项用于本月总工时、达成率、明细、所有分组的合计和导出。"));
+        panel.Children.Add(Text("分组合计"));
         var readers=new List<Func<MonthlyTotalRule>>();
         void Add(MonthlyTotalRule rule)
         {
@@ -251,10 +261,20 @@ internal sealed partial class IslandWindow
             group.Children.Add(Row(name,type,status,Flat("移除",()=>{readers.Remove(read);groups.Children.Remove(group);})));
             group.Children.Add(Row(fields));groups.Children.Add(group);
         }
-        foreach(var rule in rules) Add(rule);
+        foreach(var rule in current.Rules) Add(rule);
         panel.Children.Add(groups);
-        panel.Children.Add(Row(Flat("添加分组",()=>Add(MonthlyTotalRule.Default)),Primary("保存",()=>
-            {save(readers.Count==0?[MonthlyTotalRule.Default]:readers.Select(read=>read()).ToArray());window.Close();})));
+        var error=Muted("");
+        panel.Children.Add(error);
+        panel.Children.Add(Row(Flat("添加分组",()=>Add(MonthlyTotalRule.Default)),Flat("取消",()=>window.Close()),Primary("保存并应用",()=>
+        {
+            var selection=new MonthlyHoursSelection(design.IsChecked==true,development.IsChecked==true,test.IsChecked==true);
+            if (!selection.Any) { error.Text="请至少选择一个计入合计的阶段。"; return; }
+            MonthlyTotalRule[] rules=readers.Count==0?[MonthlyTotalRule.Default]:readers.Select(read=>read()).ToArray();
+            if (rules.Any(rule=>rule.Fields.Length==0)) { error.Text="每组至少选择一个显示字段。"; return; }
+            try { save(new(selection,rules)); }
+            catch (Exception) { error.Text="保存失败，请检查本地存储权限。"; return; }
+            window.Close();
+        })));
         window.ShowDialog(this);
     }
 }

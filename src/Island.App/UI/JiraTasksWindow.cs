@@ -86,6 +86,7 @@ internal sealed partial class JiraTasksView : DockPanel
         EnableRowVirtualization = true, EnableColumnVirtualization = true
     };
     private string? _appliedJql;
+    private JiraTaskFilter? _appliedBasic;
     private readonly TextBox _jql = QueryInput("留空时使用基础筛选条件");
     private readonly TextBox _queryName = QueryInput("常用查询名称");
     private readonly ComboBox _savedQueries = QueryChoice("选择常用查询");
@@ -489,8 +490,8 @@ internal sealed partial class JiraTasksView : DockPanel
             _needsDefault = true;
             await Search();
         };
-        _previous.Click += async (_, _) => await Load(_appliedJql, Math.Max(0, _startAt - PageSize));
-        _next.Click += async (_, _) => await Load(_appliedJql, _startAt + PageSize);
+        _previous.Click += async (_, _) => await Load(_appliedJql, Math.Max(0, _startAt - PageSize), paging: true);
+        _next.Click += async (_, _) => await Load(_appliedJql, _startAt + PageSize, paging: true);
         _openIssue.Click += (_, _) => OpenSelectedIssue();
         _addTodo.Click += (_, _) => AddSelectedToTodo();
         _grid.SelectionChanged += (_, _) => UpdateButtons();
@@ -645,11 +646,11 @@ internal sealed partial class JiraTasksView : DockPanel
         dialog.ShowDialog();
     }
 
-    internal static MonthlyTotalRule[]? EditMonthlyTotals(Window owner, string file, MonthlyTotalRule[] current)
+    internal static MonthlyTotalSettings? EditMonthlyTotals(Window owner, string file, MonthlyTotalSettings current)
     {
         var window = new Window
         {
-            Owner = owner, Title = "本月工时 · 自定义合计", Width = 654, Height = Math.Min(current.Length > 1 ? 660 : 455, SystemParameters.WorkArea.Height),
+            Owner = owner, Title = "本月工时 · 自定义合计", Width = 654, Height = Math.Min(current.Rules.Length > 1 ? 700 : 540, SystemParameters.WorkArea.Height),
             WindowStartupLocation = WindowStartupLocation.CenterOwner, MinWidth = 470, MinHeight = 360,
             FontFamily = owner.FontFamily, ShowInTaskbar = false, UseLayoutRounding = true
         };
@@ -659,11 +660,26 @@ internal sealed partial class JiraTasksView : DockPanel
         window.Content = body;
         var add = Button("＋ 添加分组");
         SetDock(add, Dock.Right);
-        var hint = DashboardText("按本次计算结果分组。组内类型和状态同时生效，多个值用逗号分隔，留空不限。", 12);
+        var stages = new UniformGrid { Columns = 3, Margin = new Thickness(-3, 6, -3, 0) };
+        CheckBox Stage(string name, bool selected)
+        {
+            var box = new CheckBox { Content = name, IsChecked = selected };
+            box.SetResourceReference(StyleProperty, "JiraTotalField");
+            stages.Children.Add(box);
+            return box;
+        }
+        var design = Stage("设计工时", current.Included.Design);
+        var development = Stage("开发工时", current.Included.Development);
+        var test = Stage("测试工时", current.Included.Test);
+        var scope = DashboardText("勾选项用于本月总工时、达成率、明细、所有分组的合计和导出。", 12);
+        scope.TextWrapping = TextWrapping.Wrap;
+        scope.Margin = new Thickness(0, 4, 0, 16);
+        var hint = DashboardText("类型和状态同时生效，多个值用逗号分隔，留空不限。", 12);
         hint.TextWrapping = TextWrapping.Wrap;
         hint.Margin = new Thickness(0, 6, 0, 14);
         var header = new StackPanel { Children = {
-            new DockPanel { Children = { add, DashboardText("月度合计规则", 18, true) } }, hint } };
+            DashboardText("计入合计", 16, true), stages, scope,
+            new DockPanel { Children = { add, DashboardText("分组合计", 16, true) } }, hint } };
         SetDock(header, Dock.Top);
         body.Children.Add(header);
         var reset = Button("恢复默认");
@@ -710,11 +726,8 @@ internal sealed partial class JiraTasksView : DockPanel
             var conditions = new UniformGrid { Columns = 2, Margin = new Thickness(0, 12, 0, 12),
                 Children = { new StackPanel { Margin = new Thickness(0,0,6,0), Children = { DashboardText("任务类型"), types } },
                     new StackPanel { Margin = new Thickness(6,0,0,0), Children = { DashboardText("任务状态"), statuses } } } };
-            var explanation = DashboardText("合计工时包含开发、设计和测试，隐藏分项不改变总数。", 12);
-            explanation.Margin = new Thickness(0, 7, 0, 0);
             var card = Card(new StackPanel { Children = {
-                new DockPanel { Children = { remove, name } }, conditions, DashboardText("显示字段", 13, true), fields,
-                explanation } });
+                new DockPanel { Children = { remove, name } }, conditions, DashboardText("显示字段（仅影响本组展示）", 13, true), fields } });
             card.Margin = new Thickness(0, 0, 6, 10);
             list.Children.Add(card);
             remove.Click += (_, _) =>
@@ -725,7 +738,7 @@ internal sealed partial class JiraTasksView : DockPanel
                 error.Text = "";
             };
         }
-        foreach (var rule in current) Add(rule);
+        foreach (var rule in current.Rules) Add(rule);
         add.Click += (_, _) =>
         {
             Add(MonthlyTotalRule.Default);
@@ -734,15 +747,25 @@ internal sealed partial class JiraTasksView : DockPanel
                 window.Height = Math.Max(window.Height, Math.Min(660, SystemParameters.WorkArea.Bottom - window.Top));
             scroll.ScrollToEnd();
         };
-        reset.Click += (_, _) => { readers.Clear(); list.Children.Clear(); Add(MonthlyTotalRule.Default); error.Text = ""; };
-        MonthlyTotalRule[]? updated = null;
+        reset.Click += (_, _) =>
+        {
+            design.IsChecked = development.IsChecked = test.IsChecked = true;
+            readers.Clear();
+            list.Children.Clear();
+            Add(MonthlyTotalRule.Default);
+            error.Text = "";
+        };
+        MonthlyTotalSettings? updated = null;
         save.Click += (_, _) =>
         {
             var rules = readers.Select(read => read()).ToArray();
             if (rules.Any(r => r.Fields.Length == 0)) { error.Text = "每组至少选择一个显示字段。"; return; }
-            try { LocalDataStore.WriteProtected(file, rules); }
+            var selection = new MonthlyHoursSelection(design.IsChecked == true, development.IsChecked == true, test.IsChecked == true);
+            if (!selection.Any) { error.Text = "请至少选择一个计入合计的阶段。"; return; }
+            var settings = new MonthlyTotalSettings(selection, rules);
+            try { LocalDataStore.WriteProtected(file, settings); }
             catch (Exception) { error.Text = "保存失败，请检查本地存储权限。"; return; }
-            updated = rules;
+            updated = settings;
             window.DialogResult = true;
         };
         return window.ShowDialog() == true ? updated : null;
@@ -880,7 +903,7 @@ internal sealed partial class JiraTasksView : DockPanel
         _ => ""
     };
 
-    private async Task Load(string? jql, int offset, JiraTaskFilter? basic = null)
+    private async Task Load(string? jql, int offset, JiraTaskFilter? basic = null, bool paging = false)
     {
         if (_busy || (jql is null && basic is null)) return;
         using var loading = Loading.Begin("正在查询 Jira 任务", $"加载第 {offset / PageSize + 1} 页");
@@ -902,6 +925,7 @@ internal sealed partial class JiraTasksView : DockPanel
                 loading.Report($"加载第 {offset / PageSize + 1} 页");
                 page = await client.SearchTasks(jql, offset, PageSize, columns);
             }
+            if (!paging) _appliedBasic = basic;
             _appliedJql = jql;
             _startAt = offset;
             _total = page.Total;

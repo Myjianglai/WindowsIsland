@@ -93,10 +93,10 @@ internal sealed class JiraClient
         return await SearchTasks(await TaskJql(filter),startAt,pageSize,filter.ExtraColumns);
     }
 
-    public async Task<string> TaskJql(JiraTaskFilter filter, CancellationToken cancellation = default)
+    public async Task<string> TaskJql(JiraTaskFilter filter, CancellationToken cancellation = default, bool includeTesting = false)
     {
         var statuses = await ResolveStatuses(filter.Status, cancellation);
-        return (filter with { Status = statuses }).ToJql();
+        return (filter with { Status = statuses }).ToJql(includeTesting);
     }
 
     private async Task<string[]> ResolveStatuses(string[] selected, CancellationToken cancellation)
@@ -313,8 +313,9 @@ internal sealed class JiraClient
             Name: Text(item["name"]).Replace("-", "").Replace(" ", "").ToUpperInvariant())).ToArray();
         var designTypes = types.Where(type => type.Name is "开发" or "SUB开发").Select(type => type.Id).ToArray();
         var bugTypes = types.Where(type => type.Name is "BUG" or "缺陷").Select(type => type.Id).ToHashSet();
-        var developmentTypes = types.Where(type => type.Name is "子任务" or "技术支持" or "TM任务单"
+        var sharedTypes = types.Where(type => type.Name is "子任务" or "技术支持" or "TM任务单"
             || designTypes.Contains(type.Id) || bugTypes.Contains(type.Id)).Select(type => type.Id).ToArray();
+        var developmentTypes = sharedTypes.Union(types.Where(type => type.Name == "讨论").Select(type => type.Id)).ToArray();
         string? vulnerability = null;
         if (bugTypes.Count > 0)
         {
@@ -337,14 +338,14 @@ internal sealed class JiraClient
 
         var development = ReadRows(developmentTypes, 10108, 10205, "customfield_10110");
         var design = ReadRows(designTypes, 10202, 10302, "customfield_10300");
-        var testing = ReadRows(developmentTypes, 10109, 10201, "customfield_10200");
+        var testing = ReadRows(sharedTypes, 10109, 10201, "customfield_10200");
         var batches = await Task.WhenAll(development, design, testing);
         return batches.SelectMany(batch => batch).GroupBy(row => row.Key, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First() with
             {
-                Development = group.SingleOrDefault(row => row.Development.HasValue)?.Development,
-                Design = group.SingleOrDefault(row => row.Design.HasValue)?.Design,
-                Test = group.SingleOrDefault(row => row.Test.HasValue)?.Test
+                PlannedDevelopment = group.SingleOrDefault(row => row.PlannedDevelopment.HasValue)?.PlannedDevelopment,
+                PlannedDesign = group.SingleOrDefault(row => row.PlannedDesign.HasValue)?.PlannedDesign,
+                PlannedTest = group.SingleOrDefault(row => row.PlannedTest.HasValue)?.PlannedTest
             })
             .OrderBy(row => row.Key, StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -414,6 +415,39 @@ internal sealed class JiraClient
             .OrderBy(option => option.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
+    // A saved release is scoped by its own project and fixVersion, independently of the task list.
+    internal async Task<JiraTaskRow[]> ReleaseTasks(string project, string version, Func<bool> stale, string scope = "")
+    {
+        string query = $"project = {JiraTaskFilter.Quote(project)} AND fixVersion = {JiraTaskFilter.Quote(version)} ORDER BY key ASC";
+        var rows = new List<JiraTaskRow>();
+        query = JiraTotalGroup.Combine(query, scope);
+        while (!stale())
+        {
+            var page = await SearchTasks(query, rows.Count, 50, ["customfield_10204"]);
+            rows.AddRange(page.Tasks);
+            if (rows.Count >= page.Total) break;
+            if (page.Tasks.Length == 0) throw new InvalidOperationException("版本任务已变化，请刷新重试。");
+        }
+        return rows.Where(t => t.Project == project && t.Releases.Any(v => v.Name == version))
+            .DistinctBy(t => t.Key).ToArray();
+    }
+
+    public async Task<string[]> ReleaseCustomers(string project, CancellationToken cancellation)
+    {
+        var result = await Send(HttpMethod.Get, Api + $"issue/createmeta?projectKeys={Uri.EscapeDataString(project)}&expand=projects.issuetypes.fields",
+            cancellation: cancellation);
+        return Items(result["projects"]).SelectMany(p => Items(p["issuetypes"]))
+            .SelectMany(t => Items(t["fields"]?["customfield_10204"]?["allowedValues"]))
+            .Select(v => Text(v["value"] ?? v["name"])).Where(v => !string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+    }
+
+    public async Task<JiraTaskRow.Release[]> ReleaseVersions(string project, CancellationToken cancellation)
+    {
+        var values = await Send(HttpMethod.Get, Api + $"project/{Uri.EscapeDataString(project)}/versions", cancellation: cancellation);
+        return Items(values).Select(JiraTaskRow.ReadRelease).Where(v => v.Name.Length > 0).ToArray();
+    }
+
     public Task<JiraOption[]> TaskVersions(string project) =>
         TaskFilterOptions($"project/{Uri.EscapeDataString(project)}/versions");
 
@@ -423,10 +457,10 @@ internal sealed class JiraClient
         return Items(values).Select(v => new JiraOption(Text(v["id"]),Text(v["name"]))).ToArray();
     }
 
-    public async Task<JiraOption[]> TaskUsers(string field, string query)
+    public async Task<JiraOption[]> TaskUsers(string field, string query, CancellationToken cancellation = default)
     {
         var result = await Send(HttpMethod.Get,
-            $"rest/api/1.0/users/picker?fieldName={field}&query={Uri.EscapeDataString(query)}");
+            $"rest/api/1.0/users/picker?fieldName={field}&query={Uri.EscapeDataString(query)}", cancellation: cancellation);
         return Items(result["users"]).Select(user => new JiraOption(Text(user["name"]),
             $"{Text(user["displayName"])} ({Text(user["name"])})")).ToArray();
     }

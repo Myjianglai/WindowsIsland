@@ -24,6 +24,7 @@ internal partial class JiraMonthlyReport : UserControl
     internal JiraMultiFilter Person { get; }
     private readonly JiraMultiFilter _projects, _types, _statuses;
     private readonly CancellationTokenSource _lifetime = new();
+    private MonthlyHoursSelection _included = new();
     private MonthlyTotalRule[] _rules = [MonthlyTotalRule.Default];
     private JiraMonthlyHoursRow[]? _rows;
     private bool _descending = true;
@@ -164,8 +165,14 @@ internal partial class JiraMonthlyReport : UserControl
         try
         {
             if (_statusFile != null) statuses = LocalDataStore.ReadProtected<string[]>(_statusFile);
-            if (file != null && LocalDataStore.ReadProtected<MonthlyTotalRule[]>(file) is { Length: > 0 } saved)
-                _rules = saved;
+            if (file != null)
+            {
+                var settings = LocalDataStore.ReadProtected<MonthlyTotalSettings>("totals-" + file);
+                if ((settings?.Rules ?? LocalDataStore.ReadProtected<MonthlyTotalRule[]>(file)) is { Length: > 0 } saved)
+                    _rules = saved;
+                if ((settings?.Included ?? LocalDataStore.ReadProtected<MonthlyHoursSelection>("included-" + file)) is { Any: true } selection)
+                    _included = selection;
+            }
             if (_standardsFile != null)
                 _dailyHours = LocalDataStore.ReadProtected<Dictionary<string,decimal>>(_standardsFile) ?? new();
         }
@@ -193,10 +200,11 @@ internal partial class JiraMonthlyReport : UserControl
         Configure.Click += (_, _) =>
         {
             if (file is null) { Message("请先登录 Jira 再设置合计。"); return; }
-            if (JiraTasksView.EditMonthlyTotals(dialog, file, _rules) is { } updated)
+            if (JiraTasksView.EditMonthlyTotals(dialog, "totals-" + file, new(_included, _rules)) is { } updated)
             {
-                _rules = updated;
-                RenderTotals();
+                (_included, _rules) = updated;
+                if (_rows != null) _rows = JiraMonthlyHoursRow.Recalculate(_rows, _included);
+                Render();
             }
         };
         Edit.Click += (_, _) => EditStandard(dialog);
@@ -310,7 +318,7 @@ internal partial class JiraMonthlyReport : UserControl
     {
         _rows = null;
         Message("");
-        Subtitle.Text = "按计划完成日期汇总开发、设计和测试工时";
+        Subtitle.Text = "按计划完成日期统计，设计、开发、测试各阶段完成后计入对应工时";
         Render();
     }
 
@@ -330,8 +338,7 @@ internal partial class JiraMonthlyReport : UserControl
             var rows = await new JiraClient().MonthlyTaskHours(username, start, end,
                 _projects.Values, _types.Values, _statuses.Values, token);
             token.ThrowIfCancellationRequested();
-            decimal total = rows.Sum(row => row.Total);
-            _rows = rows.Select(row => row with { Share = total > 0 ? row.Total / total : 0 }).ToArray();
+            _rows = JiraMonthlyHoursRow.Recalculate(rows, _included);
             Subtitle.Text = $"{start:yyyy/MM/dd} 至 {end:yyyy/MM/dd}   ·   更新于 {DateTime.Now:HH:mm:ss}";
             Render();
         }
@@ -344,8 +351,12 @@ internal partial class JiraMonthlyReport : UserControl
     {
         Hours.Text = _rows is null ? "—" : _rows.Sum(r => r.Total).ToString("0.##");
         Count.Text = _rows?.Length.ToString() ?? "—";
-        HoursNote.Text = _rows is null ? "开发 · 设计 · 测试" :
-            $"开发 {_rows.Sum(r=>r.Development):0.##} · 设计 {_rows.Sum(r=>r.Design):0.##} · 测试 {_rows.Sum(r=>r.Test):0.##}";
+        HoursNote.Text = _rows is null ? _included.Description : string.Join(" · ", new[]
+        {
+            _included.Design ? $"设计 {_rows.Sum(r=>r.Design):0.##}" : null,
+            _included.Development ? $"开发 {_rows.Sum(r=>r.Development):0.##}" : null,
+            _included.Test ? $"测试 {_rows.Sum(r=>r.Test):0.##}" : null
+        }.Where(value => value != null));
         HoursNote.ToolTip = HoursNote.Text;
         CountNote.Text = _rows is null ? "按单号去重" : $"已解决或关闭 {_rows.Count(r => r.Status is "已解决" or "关闭" or "Resolved" or "Closed")} 项";
         Export.IsEnabled = Sort.IsEnabled = _rows is { Length: > 0 };

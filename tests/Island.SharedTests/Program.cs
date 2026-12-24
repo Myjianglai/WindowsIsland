@@ -11,6 +11,7 @@ Environment.SetEnvironmentVariable("QWEN_CONFIG_DIR",Path.Combine(Environment.Ge
 Environment.SetEnvironmentVariable("WORKBUDDY_CONFIG_DIR",Path.Combine(Environment.GetEnvironmentVariable("ISLAND_DATA_DIRECTORY")!,"workbuddy"));
 int checks=0;
 void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
+PaymentScreenshotTests.Run(Check);
 {
     var at = new DateTimeOffset(2026,12,22,1,0,0,TimeSpan.Zero);
     var flash = new ModelTokens("deepseek-v4-flash",at,900000,1000000,1000000,100000);
@@ -70,6 +71,13 @@ var interaction=new Island.Core.IslandInteraction{Collapse="鼠标离开",PageMo
 Check(interaction.CollapseFor("待办")=="手动收起"&&interaction.CollapseFor("主页")=="鼠标离开"&&interaction.Hold(true,false,false,false),"分页面收起与计时保持");
 var filter=new JiraTaskFilter(["HB"],["开发"],["开发中"],[],["test-user"],[],new DateTime(2026,12,1),new DateTime(2026,12,7));
 var query=filter.ToJql();
+var releaseQuery=filter.ToJql(includeTesting:true);
+Check(!query.Contains("cf[10109]") && releaseQuery.Contains("""(cf[10108] in ("test-user") OR cf[10109] = currentUser())""")
+    && releaseQuery.Contains("cf[10205]"),"版本页保留日期筛选，纳入当前用户只负责测试的工单");
+var roleIssue=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"T-2","fields":{"customfield_10108":{"name":"dev","displayName":"开发"},"customfield_10109":{"name":"test","displayName":"测试"},"assignee":{"name":"owner","displayName":"经办"}}}""")!);
+Check(roleIssue.IsDeveloperOrTester("DEV") && roleIssue.IsDeveloperOrTester("test")
+    && !roleIssue.IsDeveloperOrTester("owner") && !roleIssue.IsDeveloperOrTester("经办")
+    && !roleIssue.IsDeveloperOrTester(""),"版本页我的任务只匹配开发人或测试人");
 Check(query.Contains("project in (\"HB\")")&&query.Contains("cf[10108] in (\"test-user\")"),"Windows/Mac Jira 使用相同筛选字段");
 Check(query.Contains("cf[10205] >= \"2026-12-01\"")&&query.Contains("cf[10205] <= \"2026-12-07\""),"Jira 日期筛选一致");
 Check(JiraTaskFilter.Quote("a\"b\\c")=="\"a\\\"b\\\\c\"","JQL 转义引号与反斜杠");
@@ -91,7 +99,18 @@ var releases=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"T-1","fields":{"fix
 Check(releases.Releases is [{Name:"v1、补丁",Date:"2026-11-01",Released:true},{Name:"v2",Released:false}],"发布看板保留多版本边界、日期和发布状态");
 var row=JiraTaskRow.FromIssue(JsonNode.Parse("""{"key":"TEST-1","fields":{"summary":"示例","status":{"name":"开发中","statusCategory":{"key":"indeterminate"}},"project":{"key":"TEST"},"issuetype":{"name":"开发"},"customfield_10110":2.5,"customfield_10300":1.5}}""")!);
 Check(row.Key=="TEST-1"&&row.Summary=="示例"&&row.PlannedDevelopment=="2.5"&&row.PlannedDesign=="1.5","共享 Jira 数据字段映射");
-Check(new JiraMonthlyHoursRow("T-1","示例","开发","开发中",JiraStatusTone.InProgress,2.5m,1.5m,0.75m).Total==4.75m,"月工时合计保留小数");
+var phaseRow = new JiraMonthlyHoursRow("T-1","示例","开发","开发中",JiraStatusTone.InProgress,2.5m,1.5m,0.75m);
+foreach (var (status,expected) in new[] { ("设计中",0m), ("设计完成",1.5m), ("设计已审核",1.5m), ("开发中",1.5m),
+    ("开发完成",4m), ("测试中",4m), ("测试完成",4.75m), ("已解决",4.75m), ("关闭",4.75m), ("resolved",4.75m), ("Closed",4.75m) })
+    Check((phaseRow with { Status=status }).Total==expected,"月工时按完成阶段累计："+status);
+var monthlySettings = new MonthlyTotalSettings(new(true,false,true),[monthlyGroup]);
+var savedMonthly = System.Text.Json.JsonSerializer.Deserialize<MonthlyTotalSettings>(System.Text.Json.JsonSerializer.Serialize(monthlySettings));
+Check(savedMonthly?.Included==monthlySettings.Included && savedMonthly.Rules.Single().Fields.SequenceEqual(monthlyGroup.Fields),
+    "月度合计同时保存阶段组合和分组显示字段");
+var chosenRows = JiraMonthlyHoursRow.Recalculate([phaseRow,phaseRow with { Status="测试完成" }],new(true,false,true));
+Check(chosenRows[0].Share==0.4m && chosenRows[1].Total==2.25m && chosenRows[1].Development==2.5m &&
+    MonthlyTotalRule.Default.Calculate(chosenRows).Last().Number==3.75m,"设计加测试同步分组合计和占比，保留开发明细");
+Check(JiraMonthlyHoursRow.Recalculate([phaseRow],new(false,true,false)).Single().Share==0,"未完成开发时占比为零");
 var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME")!;
 var codexDate = DateTimeOffset.Now;
 var codexThread = Guid.CreateVersion7(codexDate);
@@ -283,6 +302,52 @@ using var compactHttp=new HttpClient(new JiraTestHandler(request=>
     return compactPages==1 ? """{"total":2,"issues":[{"key":"T-1","fields":{"customfield_10110":3.5,"customfield_10106":2,"status":{"statusCategory":{"key":"done"}}}}]}"""
         : """{"total":2,"issues":[{"key":"T-2","fields":{"customfield_10110":2,"status":{"statusCategory":{"key":"indeterminate"}}}}]}""";
 })){BaseAddress=new Uri(JiraClient.Site+"/")};
+using var releaseHttp = new HttpClient(new JiraTestHandler(request => request.RequestUri!.AbsolutePath.Split('/').Last() switch
+{
+    "versions" => """[{"name":"2.8","releaseDate":"2026-12-31","released":false}]""",
+    "createmeta" => """{"projects":[{"issuetypes":[{"fields":{"customfield_10204":{"allowedValues":[{"value":"客户甲"},{"name":"客户乙"},{"value":"客户甲"}]}}}]}]}""",
+    "picker" => """{"users":[{"name":"dev01","displayName":"张三"}]}""",
+    _ => throw new InvalidOperationException("Unexpected Jira route")
+}));
+releaseHttp.BaseAddress = new Uri("https://jira.example.test/");
+var releaseClient = new JiraClient(new JiraCredentials("test-user","test-only"),releaseHttp);
+Check(await releaseClient.ReleaseVersions("HDCS",default) is [{Name:"2.8", Date:"2026-12-31", Released:false}], "版本排期读取 Jira 版本、日期和状态");
+Check((await releaseClient.ReleaseCustomers("HDCS",default)).ToHashSet().SetEquals(["客户甲","客户乙"]), "版本排期从 Jira 客户项目字段读取选项并去重");
+Check(await releaseClient.TaskUsers("customfield_10109","张") is [{Id:"dev01",Label:"张三 (dev01)"}], "版本筛选读取 Jira 人员姓名和账号");
+var releaseRequests = new List<string>();
+using var batchHttp = new HttpClient(new JiraTestHandler(request =>
+{
+    releaseRequests.Add(Uri.UnescapeDataString(request.RequestUri!.Query));
+    return releaseRequests.Count == 1
+        ? """{"total":4,"issues":[{"key":"HDCS-1","fields":{"project":{"key":"HDCS"},"fixVersions":[{"name":"2.7"}]}},{"key":"HB-2","fields":{"project":{"key":"HB"},"fixVersions":[{"name":"2.7"}]}}]}"""
+        : """{"total":4,"issues":[{"key":"HDCS-2","fields":{"project":{"key":"HDCS"},"fixVersions":[{"name":"2.70"}]}},{"key":"HDCS-3","fields":{"project":{"key":"HDCS"},"fixVersions":[{"name":"2.6"},{"name":"2.7"}]}}]}""";
+})){ BaseAddress=new Uri("https://jira.example.test/") };
+var batchClient=new JiraClient(new JiraCredentials("test-user","test-only"),batchHttp);
+var matchedRows=await batchClient.ReleaseTasks("HDCS","2.7",()=>false);
+Check(matchedRows.Select(t=>t.Key).SequenceEqual(["HDCS-1","HDCS-3"]), "版本补查按项目与解决版本精确匹配，兼容多版本任务");
+Check(releaseRequests.Count==2 && releaseRequests[1].Contains("startAt=2")
+    && releaseRequests.All(q=>q.Contains("""project = "HDCS" AND fixVersion = "2.7" ORDER BY key ASC""")), "版本补查独立于任务列表筛选并逐页读取");
+await batchClient.ReleaseTasks("HDCS","2.7",()=>false,JiraTaskFilter.MyReleaseTasks);
+Check(releaseRequests.Last().Contains("AND (cf[10108] = currentUser() OR cf[10109] = currentUser()) ORDER BY key ASC"),
+    "我的任务刷新仅请求当前开发人或测试人的版本工单");
+var othersScope = JiraTaskFilter.OtherReleaseTasks(["甲 (dev1)", "乙 (dev2)"], ["丙 (test1)"]);
+var personalFilter = filter with { Assignee = ["test-user"], ExtraFilters =
+    [new("customfield_10109", "测试人", "user", "cf[10109]", true, true, false, "test-user")] };
+var otherQuery = JiraTotalGroup.Combine(personalFilter.ForOtherReleaseTasks().ToJql(), othersScope);
+Check(!otherQuery.Contains("test-user") && !otherQuery.Contains("= currentUser() OR")
+    && otherQuery.Contains(othersScope) && otherQuery.Contains("project in (\"HB\")")
+    && otherQuery.Contains("开发中") && otherQuery.Contains("2026-12-07") && personalFilter.ToJql().Contains("test-user"),
+    "其他人使用本页人员条件，保留项目、状态和日期，不改变原任务筛选");
+var defaultOthers = new JiraTaskFilter([], [], [], [], ["test-user"], []).ForOtherReleaseTasks();
+Check(JiraTotalGroup.Combine(defaultOthers.ToJql(), JiraTaskFilter.OtherReleaseTasks([], []))
+    == $"({JiraTaskFilter.OtherReleaseTasks([], [])}) ORDER BY updated DESC, key DESC",
+    "其他人无版本、未指定人员时刷新不叠加默认开发人");
+await batchClient.ReleaseTasks("HDCS","2.7",()=>false,othersScope);
+Check(releaseRequests.Last().Contains("""cf[10108] in ("dev1", "dev2") AND cf[10109] in ("test1")""")
+    && othersScope.Contains("cf[10108] IS EMPTY OR cf[10108] != currentUser()")
+    && othersScope.Contains("cf[10109] IS EMPTY OR cf[10109] != currentUser()"), "其他人独立刷新，按角色多选且排除当前人");
+Check(JiraTaskFilter.OtherReleaseTasks([], []).Contains("cf[10108] IS NOT EMPTY OR cf[10109] IS NOT EMPTY")
+    && !JiraTaskFilter.OtherReleaseTasks(["姓名片段"], []).Contains(" in ("), "其他人手动刷新保留单角色工单和本地模糊匹配");
 var compactClient=new JiraClient(new JiraCredentials("test-user","test-only"),compactHttp);
 Check(await compactClient.CurrentUsername()=="test-user","登录以myself验证，获取真实账号");
 var compactResult=await compactClient.CompactMonthHours("test-user",new DateTime(2026,12,9));
@@ -476,6 +541,20 @@ using (var productsHttp = new HttpClient(new JiraTestHandler(_ =>
     var productsClient = new JiraClient(new JiraCredentials("u","fixture-only"), productsHttp);
     Check(await productsClient.StandardProducts("1","2") is ["A & B","h6"], "跨块读取完整标准产品列表，忽略其他字段");
 }
+using (var discussionHttp = new HttpClient(new JiraTestHandler(request =>
+{
+    if (request.RequestUri!.AbsolutePath.EndsWith("/issuetype"))
+        return """[{"id":"1","name":"开发"},{"id":"98765","name":"讨论"}]""";
+    var query = Uri.UnescapeDataString(request.RequestUri.Query);
+    if (!query.Contains("98765")) return """{"total":0,"issues":[]}""";
+    if (!query.Contains("cf[10108]")) throw new Exception("讨论不应纳入设计或测试查询");
+    return """{"total":1,"issues":[{"key":"T-2","fields":{"issuetype":{"name":"讨论"},"customfield_10110":1,"status":{"name":"已解决"}}}]}""";
+})) { BaseAddress = new Uri(JiraClient.Site+"/") })
+{
+    var client = new JiraClient(new JiraCredentials("u","fixture-only"),discussionHttp);
+    var rows = await client.MonthlyTaskHours("u",new(2026,11,26),new(2026,12,25),[],[],[],default);
+    Check(rows.Single() is { Development: 1m, Design: null, Test: null, Total: 1m },"已解决的讨论只统计计划开发工时");
+}
 using (var monthlyHttp = new HttpClient(new JiraTestHandler(request =>
 {
     if (request.RequestUri!.AbsolutePath.EndsWith("/issuetype")) return """[{"id":"1","name":"开发"}]""";
@@ -490,7 +569,7 @@ using (var monthlyHttp = new HttpClient(new JiraTestHandler(request =>
     if (query.Contains("cf[10109]") && !(query.Contains("cf[10201]") && query.Contains("2026-12-01") &&
         query.Contains("2027-01-01") && query.Contains("project in") && query.Contains("status in") && query.Contains("customfield_10200")))
         throw new Exception("测试工时筛选不完整");
-    return """{"total":1,"issues":[{"key":"T-1","fields":{"customfield_10110":2,"customfield_10300":1,"customfield_10200":3.5,"customfield_10107":99}}]}""";
+    return """{"total":1,"issues":[{"key":"T-1","fields":{"customfield_10110":2,"customfield_10300":1,"customfield_10200":3.5,"customfield_10107":99,"status":{"name":"关闭"}}}]}""";
 })) { BaseAddress = new Uri(JiraClient.Site+"/") })
 {
     var monthlyClient = new JiraClient(new JiraCredentials("u","fixture-only"),monthlyHttp);

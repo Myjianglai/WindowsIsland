@@ -32,7 +32,11 @@ namespace Island.App.UI
             using var image=new Avalonia.Media.Imaging.Bitmap(source);
             return true;
         }
-        static Task<string> Recognize(string path,bool pdf)=>MacServices.Run("/usr/bin/osascript","-l","JavaScript","-e",MediaScript,"--","ocr",path);
+        static async Task<(string Text, decimal Amount)> Recognize(string path,bool pdf)
+        {
+            var text = await MacServices.Run("/usr/bin/osascript","-l","JavaScript","-e",MediaScript,"--","ocr",path);
+            return (text, ReadMoney(text));
+        }
         static async Task<byte[]> Attachment(string path,bool payment)
         {
             ProofStorage.Verify(path);

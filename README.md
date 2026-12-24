@@ -488,7 +488,7 @@ dotnet publish src/Island.App/Island.App.csproj -c Release -r win-x64 --self-con
 
 ### 共享逻辑与接入约定
 
-- 项目已有共享事件总线和 `IIslandProvider`，但尚不是可动态安装的插件系统。
+- Windows 支持动态安装卡片插件，详见[插件手册](docs/plugin-guide.md)和[本版更新](docs/releases/v0.5.15.md)。
 - Windows 的页面注册、设置和视图仍分别维护；macOS 页面已按主题/导航、首页、工作区、Jira、数据服务及设置拆到 `src/Island.Mac/UI`，由统一模块目录管理名称、图标和页面顺序。
 - 待办模型和 Excel 通过链接 Windows 工程源文件复用，Jira 服务地址及部分业务字段也仍是常量。
 

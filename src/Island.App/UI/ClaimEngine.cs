@@ -191,9 +191,9 @@ internal sealed partial class Reimbursement
     internal static async Task RetryAmount(Proof f)
     {
         if (f.Approved || f.Amount != 0) return;
-        var text = await Recognize(f.File, f.File.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase));
-        var amount = ReadMoney(text);
-        if (amount > 0 && !Regex.IsMatch(text, @"USD|\$|€|GBP|£", RegexOptions.IgnoreCase)) f.Amount = amount;
+        var (text, amount) = await Recognize(f.File, f.File.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase));
+        if (amount > 0 && !f.Approved && f.Amount == 0 &&
+            (!Regex.IsMatch(text, @"USD|\$|€|GBP|£", RegexOptions.IgnoreCase) || Regex.IsMatch(text, "人民币|CNY|￥|¥"))) f.Amount = amount;
         D.Status = f.Amount > 0 ? "已重新识别，请核对金额和凭证类型" : "未识别唯一人民币金额，请手动核对。";
     }
     internal static async Task Import(Claim a, string m, byte[] bytes)
@@ -214,10 +214,14 @@ internal sealed partial class Reimbursement
         }
         else ProofStorage.Verify(path);
         string text = "";
-        try { text = Regex.Replace(await Recognize(path, pdf), @"\s", ""); } catch (Exception ex) { D.Status = "识别失败，请手填：" + ex.Message; }
+        decimal amount = 0;
+        try
+        {
+            (text, amount) = await Recognize(path, pdf);
+            text = Regex.Replace(text, @"\s", "");
+        } catch (Exception ex) { D.Status = "识别失败，请手填：" + ex.Message; }
         var number = a.PaymentProof ? "" : Regex.Match(text, @"发票号码[:：]?(\d{20}|\d{8})").Groups[1].Value;
         if (number != "" && D.Files.Any(f => f.Number == number)) { D.Status = "重复发票 " + number; return; }
-        var amount = ReadMoney(text);
         var foreign = Regex.Match(text, @"(?:USD|US\$|\$|EUR|€|GBP|£)(\d+(?:\.\d{1,2})?)");
         if (foreign.Success && !Regex.IsMatch(text, "人民币|CNY|￥|¥")) amount = 0;
         var note = a.PaymentProof ? (foreign.Success ? foreign.Value + " 请按付款时汇率折算" : "核对人民币扣款") : (text.Contains(Company) ? "已识别公司抬头" : "请人工验证抬头");

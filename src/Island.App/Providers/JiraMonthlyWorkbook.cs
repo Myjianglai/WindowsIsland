@@ -33,6 +33,11 @@ internal static class JiraMonthlyWorkbook
             sheet.Cell(n,8).Value=row.Total;
             sheet.Cell(n,9).Value=row.Share;
         }
+        if (rows.Length > 0)
+        {
+            sheet.Cell(3,1).Value = $"计入合计：{rows[0].Included.Description}";
+            sheet.Range("A3:I3").Merge();
+        }
         sheet.Range(4,1,n,9).CreateTable();
         sheet.Columns(1,9).Width=16;
         sheet.Column(3).Width=60;

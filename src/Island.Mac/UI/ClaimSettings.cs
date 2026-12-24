@@ -98,6 +98,26 @@ internal sealed partial class IslandWindow
         var email=Field("扫描发票邮箱",d.Email);var secret=Field("扫描授权码",d.Secret,true);
         var recipient=Field("报销接收邮箱",d.Recipient);var from=Field("发送邮箱（默认同扫描邮箱）",d.From);
         var password=Field("发送授权码",d.Password,true);var host=Field("IMAP 主机",d.Host);var smtp=Field("SMTP 主机",d.Smtp);
+        var links=Row(Text("获取授权码",12));
+        foreach(var provider in Island.Core.MailAuthorization.Providers)
+        {
+            var logo=new Avalonia.Media.DrawingGroup();
+            foreach(var (color,path) in provider.Icon)
+                logo.Children.Add(new Avalonia.Media.GeometryDrawing
+                {
+                    Brush=Avalonia.Media.Brush.Parse(color),Geometry=Avalonia.Media.StreamGeometry.Parse(path)
+                });
+            var button=Flat(provider.Name,()=>_ = MacServices.Open(provider.Url));
+            button.Content=new StackPanel
+            {
+                Orientation=Avalonia.Layout.Orientation.Horizontal,Spacing=5,
+                Children={new Image{Source=new Avalonia.Media.DrawingImage(logo),Width=24,Height=17},Text(provider.Name,12)}
+            };
+            ToolTip.SetTip(button,provider.Hint);
+            Avalonia.Automation.AutomationProperties.SetName(button,provider.Name+"获取授权码");
+            links.Children.Add(button);
+        }
+        _settingsBody.Children.Add(links);
         var replyHost=Field("回复邮箱 IMAP（可选）",d.ReplyHost);
         var tax=Field("公司税号",d.Tax);
         var mode=new ComboBox{ItemsSource=new[]{"按小时","每天","每周"},SelectedIndex=d.Mode};

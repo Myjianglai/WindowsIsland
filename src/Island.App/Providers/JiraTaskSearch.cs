@@ -12,7 +12,7 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
     DateTime? DesignFrom = null, DateTime? DesignTo = null, string[]? ExtraColumns = null,
     JiraFieldRule[]? ExtraFilters = null)
 {
-    public string ToJql()
+    public string ToJql(bool includeTesting = false)
     {
         (string Field, string[] Values)[] filters =
         [
@@ -20,7 +20,12 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
             ("fixVersion", Version), ("cf[10108]", Developer), ("assignee", Assignee)
         ];
         var conditions = filters.Where(filter => filter.Values.Length > 0)
-            .Select(filter => $"{filter.Field} in ({string.Join(", ", filter.Values.Select(Quote))})").ToList();
+            .Select(filter =>
+            {
+                var clause = $"{filter.Field} in ({string.Join(", ", filter.Values.Select(Quote))})";
+                return includeTesting && filter.Field == "cf[10108]"
+                    ? $"({clause} OR cf[10109] = currentUser())" : clause;
+            }).ToList();
         AddDateRange(conditions, "cf[10205]", DevelopmentFrom, DevelopmentTo);
         AddDateRange(conditions, "cf[10302]", DesignFrom, DesignTo);
         foreach (var field in ExtraFilters ?? [])
@@ -36,6 +41,43 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
         return (conditions.Count == 0 ? "" : string.Join(" AND ", conditions) + " ") + "ORDER BY updated DESC, key DESC";
     }
 
+    internal const string MyReleaseTasks = "cf[10108] = currentUser() OR cf[10109] = currentUser()";
+
+    // The Others tab supplies its own people constraints, independent of the task list's default developer.
+    internal JiraTaskFilter ForOtherReleaseTasks() => this with
+    {
+        Developer = [],
+        Assignee = [],
+        ExtraFilters = ExtraFilters?.Where(f => f.Id is not ("customfield_10108" or "customfield_10109" or "assignee")).ToArray()
+    };
+
+    internal static string OtherReleaseTasks(string[] developers, string[] testers)
+    {
+        // Jira's != operator excludes empty fields, including issues with only one role assigned.
+        var clauses = new List<string>
+        {
+            "(cf[10108] IS NOT EMPTY OR cf[10109] IS NOT EMPTY)",
+            "(cf[10108] IS EMPTY OR cf[10108] != currentUser())",
+            "(cf[10109] IS EMPTY OR cf[10109] != currentUser())"
+        };
+        void AddUsers(string field, string[] people)
+        {
+            if (people.Length == 0) return;
+            var logins = new List<string>();
+            foreach (var label in people)
+            {
+                int start = label.LastIndexOf(" (", StringComparison.Ordinal);
+                // Manually entered fragments need the local substring match for this role.
+                if (start <= 0 || !label.EndsWith(')')) return;
+                logins.Add(Quote(label[(start + 2)..^1]));
+            }
+            clauses.Add($"{field} in ({string.Join(", ", logins)})");
+        }
+        AddUsers("cf[10108]", developers);
+        AddUsers("cf[10109]", testers);
+        return string.Join(" AND ", clauses);
+    }
+
     private static void AddDateRange(List<string> conditions, string field, DateTime? from, DateTime? to)
     {
         if (from is DateTime start) conditions.Add($"{field} >= {Quote(start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))}");
@@ -47,16 +89,44 @@ internal sealed record JiraTaskFilter(string[] Project, string[] Type, string[] 
 
 internal sealed record JiraTaskPage(JiraTaskRow[] Tasks, int Total);
 
-internal sealed record JiraMonthlyHoursRow(string Key, string Summary, string Type, string Status, JiraStatusTone StatusTone,
-    decimal? Development, decimal? Design, decimal? Test = null)
+internal sealed record MonthlyHoursSelection(bool Design = true, bool Development = true, bool Test = true)
 {
-    public decimal Total => (Development ?? 0) + (Design ?? 0) + (Test ?? 0);
+    public bool Any => Design || Development || Test;
+    public string Description => string.Join(" + ", new[] { Design ? "设计" : null, Development ? "开发" : null, Test ? "测试" : null }.Where(x => x != null));
+}
+
+internal sealed record JiraMonthlyHoursRow(string Key, string Summary, string Type, string Status, JiraStatusTone StatusTone,
+    decimal? PlannedDevelopment, decimal? PlannedDesign, decimal? PlannedTest = null)
+{
+    private int CompletedStage => Status.Trim().ToUpperInvariant() switch
+    {
+        "设计完成" or "设计已审核" or "开发中" => 1,
+        "开发完成" or "测试中" => 2,
+        "测试完成" or "已解决" or "关闭" or "已关闭" or "RESOLVED" or "CLOSED" => 3,
+        _ => 0
+    };
+    public decimal? Design => CompletedStage >= 1 ? PlannedDesign : null;
+    public decimal? Development => CompletedStage >= 2 ? PlannedDevelopment : null;
+    public decimal? Test => CompletedStage >= 3 ? PlannedTest : null;
+    public MonthlyHoursSelection Included { get; init; } = new();
+    public decimal Total => (Included.Design ? Design ?? 0 : 0) + (Included.Development ? Development ?? 0 : 0)
+        + (Included.Test ? Test ?? 0 : 0);
+
+    public static JiraMonthlyHoursRow[] Recalculate(JiraMonthlyHoursRow[] rows, MonthlyHoursSelection included)
+    {
+        var result = rows.Select(row => row with { Included = included }).ToArray();
+        var total = result.Sum(row => row.Total);
+        for (int i = 0; i < result.Length; i++)
+            result[i] = result[i] with { Share = total > 0 ? result[i].Total / total : 0 };
+        return result;
+    }
+
     public decimal Share { get; init; }
 }
 
 internal readonly record struct MonthlyWorkStandard(decimal Days, decimal DailyHours)
 {
-    public static readonly string[] DefaultStatuses = ["设计已审核", "设计完成", "开发完成", "测试完成", "已解决", "关闭"];
+    public static readonly string[] DefaultStatuses = ["设计完成", "设计已审核", "开发中", "开发完成", "测试中", "测试完成", "已解决", "关闭"];
     public decimal Target => Days * DailyHours;
     public decimal? Completion(decimal hours) => Target > 0 ? hours / Target : null;
 
@@ -70,6 +140,8 @@ internal readonly record struct MonthlyWorkStandard(decimal Days, decimal DailyH
         return weekdays;
     }
 }
+
+internal sealed record MonthlyTotalSettings(MonthlyHoursSelection Included, MonthlyTotalRule[] Rules);
 
 internal sealed record MonthlyTotalRule(string Name, string Types, string Statuses, string[] Fields)
 {
@@ -131,6 +203,18 @@ internal sealed record JiraTaskRow(string Key, string Summary, string Status, st
     string Designer, string PlannedTest, string ActualTest)
 {
     public sealed record Release(string Name, string Date, bool? Released);
+    internal static Release ReadRelease(JsonNode v) => new(JiraClient.Text(v["name"]), JiraClient.Text(v["releaseDate"]),
+        bool.TryParse(JiraClient.Text(v["released"]), out var released) ? released : null);
+    public string ProjectName { get; init; } = "";
+    public string DeveloperLogin { get; init; } = "";
+    public string TesterLogin { get; init; } = "";
+
+    public bool IsDeveloperOrTester(string username)
+    {
+        bool Matches(string login, string displayName) =>
+            string.Equals(string.IsNullOrWhiteSpace(login) ? displayName : login, username, StringComparison.OrdinalIgnoreCase);
+        return !string.IsNullOrWhiteSpace(username) && (Matches(DeveloperLogin, Developer) || Matches(TesterLogin, Tester));
+    }
     public Release[] Releases { get; init; } = [];
     public JiraStatusTone StatusTone { get; init; }
     public Dictionary<string, string> Extra { get; init; } = [];
@@ -152,8 +236,10 @@ internal sealed record JiraTaskRow(string Key, string Summary, string Status, st
             Value("customfield_10302"), Value("customfield_10205"), User("customfield_10202"),
             Value("customfield_10200"), Value("customfield_10107"))
         {
-            Releases = JiraClient.Items(f?["fixVersions"]).Select(v => new Release(JiraClient.Text(v["name"]),
-                JiraClient.Text(v["releaseDate"]),bool.TryParse(JiraClient.Text(v["released"]),out var released) ? released : null)).ToArray(),
+            ProjectName = Name("project"),
+            DeveloperLogin = JiraClient.Text(f?["customfield_10108"]?["name"] ?? f?["customfield_10108"]?["accountId"]),
+            TesterLogin = JiraClient.Text(f?["customfield_10109"]?["name"] ?? f?["customfield_10109"]?["accountId"]),
+            Releases = JiraClient.Items(f?["fixVersions"]).Select(ReadRelease).ToArray(),
             StatusTone = JiraStatusColors.Resolve(Name("status"), JiraClient.Text(f?["status"]?["statusCategory"]?["key"])),
             Extra = f is JsonObject fields ? fields.ToDictionary(x => x.Key, x => Format(x.Value)) : []
         };

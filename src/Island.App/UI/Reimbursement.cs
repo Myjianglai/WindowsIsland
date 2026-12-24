@@ -164,17 +164,17 @@ internal sealed partial class Reimbursement : Window
         catch (Exception ex) { D.Status = ex.Message; }
         finally { busy = false; Update(); if (view?.main == true) view.Draw(); else if (view != null && D.Status != "") Notice(D.Status); }
     }
-    static async Task<string> Recognize(string path, bool pdf)
+    static async Task<(string Text, decimal Amount)> Recognize(string path, bool pdf)
     {
         string text = "";
         if (pdf)
         {
             try { text = await Task.Run(() => { using var doc = UglyToad.PdfPig.PdfDocument.Open(path); return doc.GetPage(1).Text; }); }
             catch (Exception) {/* Scanned documents use Windows rendering below. */}
-            if (ReadMoney(text) > 0 && Regex.Replace(text, @"\s", "").Contains(Company)) return text;
+            if (ReadMoney(text) > 0 && Regex.Replace(text, @"\s", "").Contains(Company)) return (text, ReadMoney(text));
         }
         var engine = Chinese() ?? OcrEngine.TryCreateFromUserProfileLanguages();
-        if (engine == null) return text;
+        if (engine == null) return (text, ReadMoney(text));
         var file = await StorageFile.GetFileFromPathAsync(path);
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
         if (pdf)
@@ -193,34 +193,34 @@ internal sealed partial class Reimbursement : Window
         var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
         double factor = Math.Min(1d, (double)OcrEngine.MaxImageDimension / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
         var transform = new BitmapTransform { ScaledWidth = Math.Max(1u, (uint)(decoder.PixelWidth * factor)), ScaledHeight = Math.Max(1u, (uint)(decoder.PixelHeight * factor)) };
-        using var bmp = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
-        string Extract(OcrResult result)
+        async Task<(string Text, decimal Amount, bool Payment, bool Review)> Read(BitmapTransform size)
         {
-            foreach (var marker in result.Lines.Where(l => Regex.IsMatch(l.Text.Replace(" ", ""), "交易成功|支付成功|付款成功")))
+            using var bmp = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, size, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
+            var result = await engine.RecognizeAsync(bmp);
+            bool review = false;
+            var payment = pdf ? null : PaymentScreenshot.Read(result.Lines.Where(l => l.Words.Count > 0).Select(line =>
             {
-                var anchor = marker.Words[0].BoundingRect;
-                var candidates = result.Lines.Where(line => line.Words.Count > 0).Select(line => new
-                {
-                    Value = Regex.Match(Regex.Replace(line.Text, @"\s|,|，", "").Replace('．', '.').Replace('·', '.'), @"^[一\-−—]?[(]?[¥￥]?(\d{1,8}\.\d{2})[)]?$"),
-                    Box = line.Words.OrderByDescending(w => w.BoundingRect.Height).First().BoundingRect
-                }).Where(x => x.Value.Success && x.Box.Height >= anchor.Height * 1.1 && Math.Abs(anchor.Y - x.Box.Y) < x.Box.Height * 3).ToArray();
-                if (candidates.Length == 1 && !Regex.IsMatch(result.Text, @"USD|\$|€|GBP|£", RegexOptions.IgnoreCase))
-                    return "实付金额：" + candidates[0].Value.Groups[1].Value + "元\n" + result.Text;
-            }
-            return result.Text;
+                var box = line.Words.MaxBy(w => w.BoundingRect.Height)!.BoundingRect;
+                return new PaymentScreenshot.Line(line.Text, line.Words.Min(w => w.BoundingRect.X), box.Y + box.Height / 2, box.Height);
+            }), out review);
+            var combined = text + "\n" + result.Text;
+            return (combined, payment ?? ReadMoney(combined), payment.HasValue, review);
         }
-        var recognized = Extract(await engine.RecognizeAsync(bmp));
-        if (ReadMoney(recognized) == 0 && decoder.PixelWidth > 900)
+
+        var best = await Read(transform);
+        // Widen tightly spaced digits on retry. The Chinese recognizer can merge a 1 and the decimal point.
+        foreach (double stretch in new[] { 1.35, 1.0 })
         {
-            transform.ScaledWidth = 900; transform.ScaledHeight = (uint)(900d * decoder.PixelHeight / decoder.PixelWidth);
-            if (transform.ScaledHeight <= OcrEngine.MaxImageDimension)
-            {
-                using var scaled = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
-                var retry = Extract(await engine.RecognizeAsync(scaled));
-                if (ReadMoney(retry) > 0 || recognized.Length == 0) recognized = retry;
-            }
+            if (best.Amount > 0 || best.Review) break;
+            if (stretch != 1 && !best.Payment) continue;
+            uint width = (uint)Math.Min(900 * stretch, OcrEngine.MaxImageDimension);
+            uint height = (uint)Math.Max(1, 900d * decoder.PixelHeight / decoder.PixelWidth);
+            if (height > OcrEngine.MaxImageDimension || (width == transform.ScaledWidth && height == transform.ScaledHeight)) continue;
+            var retry = await Read(new BitmapTransform { ScaledWidth = width, ScaledHeight = height });
+            if (best.Payment && !retry.Payment) continue;
+            if (retry.Amount > 0 || retry.Payment || string.IsNullOrWhiteSpace(best.Text)) best = retry;
         }
-        return text + "\n" + recognized;
+        return (best.Text, best.Amount);
     }
 
     static byte[] ClipboardImage(BitmapSource image)
@@ -1075,12 +1075,40 @@ internal sealed partial class Reimbursement : Window
         var sendAuth = Field("发送邮箱授权码", "点击可更换，留空保留原值", Mask(pass, () => D.Password != "" && from.Text == D.From && smtp.Text == D.Smtp));
         var inServer = Field("收件服务器", "IMAP · SSL 993", host);
         var outServer = Field("发件服务器", "SMTP · SSL 465", smtp);
-        foreach (var field in new[] { scanAuth, sendAuth, inServer, outServer }) addresses.Children.Add(field);
+        addresses.Children.Add(scanAuth);
+        addresses.Children.Add(sendAuth);
+        var links = new WrapPanel { Margin = new Thickness(5, 0, 5, 0) };
+        links.Children.Add(T("获取授权码", 12, "#BEC0CA"));
+        foreach (var provider in Island.Core.MailAuthorization.Providers)
+        {
+            var logo = new DrawingGroup();
+            foreach (var (color, path) in provider.Icon)
+                logo.Children.Add(new GeometryDrawing((Brush)new BrushConverter().ConvertFromString(color)!, null, Geometry.Parse(path)));
+            logo.Freeze();
+            var button = Flat(provider.Name, () => Process.Start(new ProcessStartInfo(provider.Url) { UseShellExecute = true }));
+            button.Padding = new Thickness(5, 5, 5, 5);
+            button.ToolTip = provider.Hint;
+            System.Windows.Automation.AutomationProperties.SetName(button, provider.Name + "获取授权码");
+            button.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Children =
+                {
+                    new Image { Source = new DrawingImage(logo), Width = 24, Height = 17, Margin = new Thickness(0, 0, 5, 0) },
+                    new TextBlock { Text = provider.Name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }
+                }
+            };
+            links.Children.Add(button);
+        }
+        addresses.Children.Add(links);
+        addresses.Children.Add(inServer);
+        addresses.Children.Add(outServer);
         bool same() => email.Text.Trim() != "" && string.Equals(email.Text.Trim(), from.Text.Trim(), StringComparison.OrdinalIgnoreCase);
         void ShowFields()
         {
             scanAuth.Visibility = email.Text.Trim() == "" ? Visibility.Collapsed : Visibility.Visible;
             sendAuth.Visibility = from.Text.Trim() == "" || same() ? Visibility.Collapsed : Visibility.Visible;
+            links.Visibility = scanAuth.Visibility == Visibility.Visible ? Visibility.Visible : sendAuth.Visibility;
             inServer.Visibility = email.Text.Trim() != "" && (Server(email.Text, false) == "" || host.Text != Server(email.Text, false)) ? Visibility.Visible : Visibility.Collapsed;
             outServer.Visibility = from.Text.Trim() != "" && (Server(from.Text, true) == "" || smtp.Text != Server(from.Text, true)) ? Visibility.Visible : Visibility.Collapsed;
         }

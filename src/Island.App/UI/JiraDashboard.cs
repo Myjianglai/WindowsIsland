@@ -20,7 +20,6 @@ internal sealed partial class JiraTasksView
     private readonly TextBlock _sync = DashboardText("●  等待查询", 12);
     private readonly TextBlock _pageNumber = DashboardText("1", 13, true);
     private readonly TextBlock _account = DashboardText("未登录", 13, true);
-    private readonly TextBlock _count = DashboardText("", 12);
     private readonly UniformGrid _metrics = new() { Columns = 3, Rows = 1, Margin = new Thickness(-6, 0, -6, 13) };
     private readonly Grid _main = new();
     private readonly DockPanel _detail = new();
@@ -95,31 +94,35 @@ internal sealed partial class JiraTasksView
     }
     private void FinishDashboard()
     {
-        var rail = new DockPanel { Width = 190, Margin = new Thickness(0, 0, 18, 0) };
-        var brand = ActionContent("Jira 任务列表", new Border
-        {
-            Width = 29,
-            Height = 29,
-            CornerRadius = new CornerRadius(7),
-            Child = new Viewbox { Margin = new Thickness(3), Child = PanelIcons.Jira(IslandTheme.Accent) }
-        });
-        ((Border)brand.Children[0]).SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
-        var name = (TextBlock)brand.Children[1]; name.FontSize = 19; name.FontWeight = FontWeights.SemiBold;
-        brand.Margin = new Thickness(16, 18, 0, 24); SetDock(brand, Dock.Top); rail.Children.Add(brand);
+        var rail = new DockPanel { Width = 208 };
+        rail.SetResourceReference(BackgroundProperty, "ReleaseRail");
+        var mark = Glyph("M1 5 L7 8 L6 5 L14 8");
+        mark.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "ReleaseRail");
+        var logo = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(10), Child = mark,
+            RenderTransformOrigin = new Point(.5, .5), RenderTransform = new RotateTransform(-12),
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { ShadowDepth = 3, BlurRadius = 14, Opacity = .23, Color = Color.FromRgb(104, 209, 247) } };
+        logo.SetResourceReference(Border.BackgroundProperty, AccentBlue);
+        var text = new StackPanel { Margin = new Thickness(11, 0, 0, 0), Children = {
+            ReleaseText("Jira 任务列表", IslandTheme.Ink, 16, true),
+            ReleaseText("R E L E A S E   C O N T R O L", Muted, 8, true) } };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(19, 22, 0, 28),
+            Children = { logo, text } };
+        SetDock(brand, Dock.Top);
+        rail.Children.Add(brand);
         var user = new StackPanel { Margin = new Thickness(20, 12, 10, 18), Children = { _account, DashboardText("Jira 工作区", 11) } };
         SetDock(user, Dock.Bottom); rail.Children.Add(user);
         var links = new StackPanel { Margin = new Thickness(9, 0, 9, 0) };
-        var icons = new[]{PanelIcons.Page(IslandPage.Todo),Glyph("M2 2 H16 V16 H2 Z M7 2 V16 M11 2 V16"),
+        var icons = new[]{Glyph("M1 4 H3 M6 4 H17 M1 9 H3 M6 9 H17 M1 14 H3 M6 14 H17"), Glyph("M2 2 H16 V16 H2 Z M5 5 V10 M8 5 V8 M11 5 V13 M5 13 H8"),
             Glyph("M3 11 L9 5 Q12 2 16 2 Q16 6 13 9 L7 15 Z M5 14 L2 17 M7 7 H3 L1 10 H4 M10 13 V17 L13 15 V10"),
             Glyph("M9 1 L11.5 6 L17 7 L13 11 L14 17 L9 14 L4 17 L5 11 L1 7 L6.5 6 Z")};
         for (int i = 0; i < Sections.Length; i++)
         {
             int index = i;
-            var button = Button(""); button.BorderBrush = Brushes.Transparent; button.SetResourceReference(Control.ForegroundProperty, IslandTheme.Ink);
+            var button = new Button();
+            button.SetResourceReference(StyleProperty, "JiraNavigation");
             var content = ActionContent(Sections[i], icons[i]);
-            content.Width = 138;
-            if (i == 0) { _count.Margin = new Thickness(23, 0, 0, 0); content.Children.Add(_count); }
-            button.Content = content; button.Margin = new Thickness(0, 2, 0, 2); button.Height = 36;
+            icons[i].Margin = new Thickness(0, 0, 15, 0);
+            button.Content = content;
             AutomationProperties.SetName(button, Sections[i]);
             button.Click += (_, _) => SwitchSection(index);
             links.Children.Add(button); _sections.Add(button);
@@ -167,7 +170,6 @@ internal sealed partial class JiraTasksView
         _sync.SetResourceReference(TextBlock.ForegroundProperty, "JiraPositiveText");
         _sync.Text = "●  已同步  " + DateTime.Now.ToString("HH:mm");
         _pageNumber.Text = (offset / PageSize + 1).ToString();
-        _count.Text = _total.ToString();
         if (offset > 0) SetMetrics(_lastMetrics);
     }
     private JiraTotalLine? _lastMetrics;
@@ -233,54 +235,201 @@ internal sealed partial class JiraTasksView
         track.SizeChanged += (_, e) => bar.Width = Math.Clamp(percent, 0, 100) * e.NewSize.Width / 100;
         return track;
     }
+    private sealed record ReleaseRefresh(JiraLoadingPanel Panel, Action<ReleaseSnapshot> Apply);
+    private ReleaseRefresh? _releaseRefresh;
+
     private void SwitchSection(int index)
     {
-
-        int generation = ++_generation;
-        for (int i = 0; i < _sections.Count; i++)
+        _releaseRefresh = null;
+        if (index != 2)
         {
-            if (i == index) _sections[i].SetResourceReference(Control.BackgroundProperty, IslandTheme.Tile);
-            else _sections[i].Background = Brushes.Transparent;
+            _releaseTab = -1;
+            _releaseSnapshots.Clear();
         }
+        int generation = ++_generation;
+        for (int i = 0; i < _sections.Count; i++) _sections[i].Tag = i == index ? "active" : null;
         _list.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         _detail.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
         _detail.Children.Clear();
+        _main.Margin = index == 2 ? new Thickness(31, 27, 24, 14) : new Thickness(18, 14, 12, 10);
         if (index == 0) return;
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
         var buttons = new WrapPanel(); SetDock(buttons, Dock.Right); top.Children.Add(buttons);
-        buttons.Children.Add(Command("刷新", () => SwitchSection(index)));
-        top.Children.Add(DashboardText(Sections[index], 20, true)); SetDock(top, Dock.Top); _detail.Children.Add(top);
+        var heading = new StackPanel();
+        if (index == 2)
+        {
+            buttons.VerticalAlignment = VerticalAlignment.Top;
+            buttons.Margin = new Thickness(0, 4, 0, 0);
+            var kicker = ReleaseText("  R E L E A S E   O P E R A T I O N S", "ReleaseMuted", 9, true);
+            heading.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Height = 14,
+                Children = { ReleaseDot(), kicker } });
+            heading.Children.Add(ReleaseText(Sections[index], IslandTheme.Ink, 28, true));
+            top.Margin = new Thickness(0, 0, 0, 6);
+        }
+        else
+        {
+            buttons.Children.Add(Command("刷新", () => SwitchSection(index)));
+            heading.Children.Add(DashboardText(Sections[index], 20, true));
+        }
+        top.Children.Add(heading); SetDock(top, Dock.Top); _detail.Children.Add(top);
         if (index == 3) { ShowSaved(buttons); return; }
         var info = DashboardText("正在读取全部匹配任务…"); SetDock(info, Dock.Top);
-        info.Margin = new Thickness(0, 0, 0, 12); _detail.Children.Add(info);
+        info.Margin = new Thickness(0, 0, 0, index == 2 ? 18 : 12); _detail.Children.Add(info);
         var host = new Border();
         var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
-        SetDock(filters, Dock.Top); _detail.Children.Add(filters); _detail.Children.Add(host);
-        _ = LoadAnalysis(index, generation, host, info, filters, buttons);
+        SetDock(filters, Dock.Top); _detail.Children.Add(filters);
+        var panel = index == 2 ? new JiraLoadingPanel().Wrap(host) : Loading;
+        _detail.Children.Add(index == 2 ? panel : host);
+        if (index == 2)
+        {
+            Button refresh = null!;
+            refresh = ReleaseAction("刷新数据", "M2 8 A7 7 0 0 1 15 5 L16 7 M16 2 V7 H11 M16 10 A7 7 0 0 1 3 13 L2 11 M2 16 V11 H7", () => _ = Load(true), false);
+            buttons.Children.Add(refresh);
+            async Task Load(bool reload)
+            {
+                if (generation != _generation || _closed) return;
+                refresh.IsEnabled = false;
+                var target = _releaseRefresh;
+                try
+                {
+                    await LoadAnalysis(index, generation, host, info, filters, buttons, reload, target?.Panel ?? panel, target?.Apply);
+                }
+                finally { refresh.IsEnabled = true; }
+            }
+            _ = Load(false);
+        }
+        else _ = LoadAnalysis(index, generation, host, info, filters, buttons, false, panel);
     }
-    private async Task LoadAnalysis(int index, int generation, Border host, TextBlock info, WrapPanel filters, WrapPanel actions)
+    private async Task LoadAnalysis(int index, int generation, Border host, TextBlock info, WrapPanel filters, WrapPanel actions,
+        bool refresh, JiraLoadingPanel panel, Action<ReleaseSnapshot>? update = null)
     {
-        if (_appliedJql is not { } query || _busy) { info.Text = "请先在全部任务中完成查询，再点击刷新。"; return; }
-        var rows = new List<JiraTaskRow>();
-        using var loading = Loading.Begin($"正在加载{Sections[index]}", "读取全部匹配的任务");
+        void Notice(string message, string detail)
+        {
+            filters.Children.Clear();
+            filters.Visibility = Visibility.Visible;
+            var notice = DashboardText(message, 11);
+            notice.ToolTip = detail;
+            filters.Children.Add(notice);
+        }
+        void ShowLocal(string reason)
+        {
+            if (_closed || generation != _generation) return;
+            if (update != null) { Notice(reason, reason); return; }
+            info.Text = reason;
+            info.ToolTip = reason;
+            if (index != 2 || host.Child != null || _username is not { } login) return;
+            try
+            {
+                var local = LocalDataStore.ReadProtected<Dictionary<string, Plan[]>>(PlanFile)?.GetValueOrDefault(login);
+                if (local is not { Length: > 0 }) return;
+                RenderReleases([], host, info, filters, actions, login, "", local);
+                Notice(reason, reason);
+            }
+            catch (Exception error) { info.Text = reason + " · " + error.Message; }
+        }
+        int tab = _releaseTab;
+        if (index == 2 && !refresh && _releaseSnapshots.TryGetValue(tab, out var cached))
+        {
+            RenderReleases(cached.Rows, host, info, filters, actions, cached.User, cached.Query, cached.Plans);
+            return;
+        }
+        using var loading = panel.Begin($"正在加载{Sections[index]}", "读取全部匹配的任务");
+        if (index == 2) filters.Visibility = Visibility.Collapsed;
+        if (index == 2 && tab is 2 or 3)
+        {
+            try
+            {
+                string account = _username ?? await new JiraClient().CurrentUsername();
+                if (_closed || generation != _generation) return;
+                if (tab == 3 || (!refresh && !ReadReleaseFilters(account).GetValueOrDefault(2, ReleaseCriteria.Empty).HasPeople))
+                {
+                    var local = LocalDataStore.ReadProtected<Dictionary<string, Plan[]>>(PlanFile)?.GetValueOrDefault(account) ?? [];
+                    var localSnapshot = new ReleaseSnapshot([], local, account, "", DateTime.Now);
+                    if (tab == 3) _releaseSnapshots[tab] = localSnapshot;
+                    if (update != null) update(localSnapshot);
+                    else RenderReleases([], host, info, filters, actions, account, "", local);
+                    return;
+                }
+            }
+            catch (Exception ex) { ShowLocal("读取本机排期失败 · " + ex.Message); return; }
+        }
+        var query = _appliedJql;
+        if (_busy || (query == null && index != 2)) { ShowLocal("请先在全部任务中完成查询，再点击刷新。"); return; }
+        bool Stale() => _closed || generation != _generation;
         try
         {
             var client = new JiraClient();
-            while (true)
+            var currentUser = index == 2 ? await client.CurrentUsername() : "";
+            if (Stale()) return;
+            Plan[] plans = index == 2
+                ? LocalDataStore.ReadProtected<Dictionary<string, Plan[]>>(PlanFile)?.GetValueOrDefault(_username ?? currentUser) ?? []
+                : [];
+            if (index == 2 && (tab < 0 || (tab == 0 && plans.Length == 0))) tab = _releaseTab = 1;
+            string scope = "";
+            if (index == 2 && tab == 1) scope = JiraTaskFilter.MyReleaseTasks;
+            if (index == 2 && tab == 2)
             {
-                var page = await client.SearchTasks(query, rows.Count, PageSize);
-                if (_closed || generation != _generation) return;
-                rows.AddRange(page.Tasks);
-                info.Text = $"正在加载 {rows.Count} / {page.Total}";
-                loading.Report($"已读取 {rows.Count} / {page.Total} 张任务单");
-                if (rows.Count >= page.Total) break;
-                if (page.Tasks.Length == 0) throw new InvalidOperationException("结果已变化，请刷新后重试。");
+                var criteria = ReadReleaseFilters(_username ?? currentUser).GetValueOrDefault(tab, ReleaseCriteria.Empty);
+                scope = JiraTaskFilter.OtherReleaseTasks(ReleasePeople(criteria.Developer), ReleasePeople(criteria.Tester));
             }
-            RenderAnalysis(index, rows.DistinctBy(r => r.Key).ToArray(), host, info, filters, actions);
+            if (query == null && plans.Length == 0) { ShowLocal("请先在全部任务中完成查询，再点击刷新。"); return; }
+            var rows = new List<JiraTaskRow>();
+            var warnings = new List<string>();
+            if (query != null)
+            {
+                try
+                {
+                    if (index == 2 && tab == 2 && _appliedBasic is { } others)
+                        query = await client.TaskJql(others.ForOtherReleaseTasks());
+                    else if (index == 2 && _appliedBasic is { } basic && basic.Developer.Any(d =>
+                        string.Equals(d, currentUser, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(d, _username, StringComparison.OrdinalIgnoreCase)))
+                        query = await client.TaskJql(basic, includeTesting: true);
+                    if (scope.Length > 0) query = JiraTotalGroup.Combine(query, scope);
+                    while (!Stale())
+                    {
+                        var page = await client.SearchTasks(query, rows.Count, PageSize, index == 2 ? ["customfield_10204"] : null);
+                        if (Stale()) return;
+                        rows.AddRange(page.Tasks);
+                        if (update == null) info.Text = $"正在加载 {rows.Count} / {page.Total}";
+                        loading.Report($"已读取 {rows.Count} / {page.Total} 张任务单");
+                        if (rows.Count >= page.Total) break;
+                        if (page.Tasks.Length == 0) throw new InvalidOperationException("结果已变化，请刷新后重试。");
+                    }
+                }
+                catch (Exception ex) when (plans.Length > 0) { warnings.Add("全部任务读取失败 · " + ex.Message); }
+            }
+            if (Stale()) return;
+            if (index != 2)
+            {
+                RenderAnalysis(rows.DistinctBy(r => r.Key).ToArray(), host, info, filters, actions);
+                return;
+            }
+
+            var planned = new List<JiraTaskRow>();
+            foreach (var plan in plans.Where(p => p.Released != true))
+            {
+                if (Stale()) return;
+                string label = $"{plan.Project} · {plan.Version}";
+                loading.Report($"正在读取版本工单  {label}");
+                try { planned.AddRange(await client.ReleaseTasks(plan.Project, plan.Version, Stale, scope)); }
+                catch (Exception ex) { warnings.Add(label + " 读取失败 · " + ex.Message); }
+            }
+            if (Stale()) return;
+            var tasks = planned.Concat(rows).DistinctBy(r => r.Key).ToArray();
+            string description = query ?? "按本机版本查询";
+            var snapshot = new ReleaseSnapshot(tasks, plans, currentUser, description, DateTime.Now);
+            if (warnings.Count == 0)
+                _releaseSnapshots[tab] = snapshot;
+            else
+                _releaseSnapshots.Remove(tab);
+            if (update != null) update(snapshot);
+            else RenderReleases(tasks, host, info, filters, actions, currentUser, description, plans);
+            if (warnings.Count > 0) Notice(warnings[0], string.Join(Environment.NewLine, warnings));
         }
-        catch (Exception ex) { info.Text = "读取失败 · " + ex.Message; info.ToolTip = ex.Message; }
+        catch (Exception ex) { ShowLocal("读取失败 · " + ex.Message); }
     }
-    private void RenderAnalysis(int index, JiraTaskRow[] rows, Border host, TextBlock info, WrapPanel filters, WrapPanel actions)
+    private void RenderAnalysis(JiraTaskRow[] rows, Border host, TextBlock info, WrapPanel filters, WrapPanel actions)
     {
         var search = QueryInput("搜索任务单号或主题"); search.Width = 200; search.Margin = new Thickness(0, 0, 8, 0);
         ComboBox Choice(string name, IEnumerable<string> values)
@@ -296,7 +445,7 @@ internal sealed partial class JiraTasksView
         var person = Choice("全部人员", rows.SelectMany(t => new[] { t.Developer, t.Assignee, t.Tester, t.Designer }));
         filters.Children.Add(search);
         var grouping = Choice("按阶段分组", ["按经办人分组"]);
-        grouping.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+
         bool sorted = false;
         JiraTaskRow[] visible = [];
         void Render()
@@ -311,109 +460,54 @@ internal sealed partial class JiraTasksView
             info.Text = $"沿用全部任务查询   ·   {visible.Length} 个任务     总计划  {planned:0.##} h     总实际  {actual:0.##} h     已完成  {done} / {visible.Length}";
             info.ToolTip = _appliedJql;
             if (visible.Length == 0) { host.Child = DashboardText("没有匹配的任务。"); return; }
-            if (index == 1)
+            var lanes = new StackPanel { Orientation = Orientation.Horizontal };
+            void Lane(string name, JiraTaskRow[] tasks, string color)
             {
-                var lanes = new StackPanel { Orientation = Orientation.Horizontal };
-                void Lane(string name, JiraTaskRow[] tasks, string color)
+                var panel = new DockPanel();
+                var header = new StackPanel
                 {
-                    var panel = new DockPanel();
-                    var header = new StackPanel
-                    {
-                        Margin = new Thickness(11),
-                        Children ={DashboardText(name,15,true),
-                        DashboardText($"{tasks.Length} 个任务 · 计划 {tasks.Sum(Planned):0.##} h · 实际 {tasks.Sum(Actual):0.##} h",11)}
-                    };
-                    var head = new Border { Child = header, BorderThickness = new Thickness(0, 4, 0, 0) };
-                    head.SetResourceReference(Border.BorderBrushProperty, color);
-                    head.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
-                    SetDock(head, Dock.Top); panel.Children.Add(head);
-                    var items = new StackPanel { Margin = new Thickness(8) };
-                    foreach (var t in tasks)
-                    {
-                        var p = Planned(t); var a = Actual(t);
-                        var text = new StackPanel
-                        {
-                            Children ={DashboardText(t.Key+"    ·    "+t.Status,11),DashboardText(t.Summary,13,true),
-                            DashboardText($"计划 {p:0.##} h   /   实际 {a:0.##} h",12),Meter(p==0?0:(double)(a/p*100),color),
-                            DashboardText($"开发 {t.Developer}    经办 {t.Assignee}",11)}
-                        };
-                        var item = Card(text, 11); item.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessageCard); item.Margin = new Thickness(0, 0, 0, 9);
-                        item.ToolTip = t.Summary + "\n点击在 Jira 打开"; item.Cursor = System.Windows.Input.Cursors.Hand;
-                        item.MouseLeftButtonUp += (_, _) => OpenTask(t);
-                        items.Children.Add(item);
-                    }
-                    panel.Children.Add(Scroll(items));
-                    var lane = Card(panel, 0); lane.Width = Math.Max(252, (host.ActualWidth - 40) / 4); lane.Margin = new Thickness(0, 0, 10, 0); lanes.Children.Add(lane);
-                }
-                if (grouping.SelectedIndex == 1)
-                {
-                    foreach (var group in visible.GroupBy(t => string.IsNullOrWhiteSpace(t.Assignee) ? "未分配" : t.Assignee)) Lane(group.Key, group.ToArray(), IslandTheme.Accent);
-                }
-                else
-                {
-                    string[] labels = ["设计中", "开发中", "测试中", "已完成"];
-                    string[] colors = [IslandTheme.Accent, "JiraActionBlue", "JiraInProgressText", "JiraPositiveText"];
-                    for (int n = 0; n < 4; n++) Lane(labels[n], visible.Where(t => Stage(t) == n).ToArray(), colors[n]);
-                }
-                var laneScroll = new ScrollViewer { Content = lanes, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
-                laneScroll.Resources[typeof(ScrollBar)] = Resources["IslandBidirectionalScrollBar"];
-                laneScroll.SizeChanged += (_, e) => { foreach (Border lane in lanes.Children) lane.Width = Math.Max(252, (e.NewSize.Width - 42) / 4); };
-                host.Child = laneScroll;
-                return;
-            }
-            var versions = new UniformGrid { Columns = host.ActualWidth > 830 ? 2 : 1 };
-            versions.SizeChanged += (_, e) => versions.Columns = e.NewSize.Width > 820 ? 2 : 1;
-            foreach (var group in visible.SelectMany(t => Versions(t).Select(v => (Task: t, Version: v)))
-                .Where(x => version.SelectedIndex == 0 || x.Version == (string)version.SelectedItem).GroupBy(x => (x.Task.Project, x.Version)))
-            {
-                var tasks = group.Select(x => x.Task).ToArray();
-                var completed = tasks.Count(t => Stage(t) == 3);
-                var progress = 100d * completed / tasks.Length;
-                var body = new StackPanel
-                {
-                    Children ={DashboardText(group.Key.Project+"   ·   "+group.Key.Version,17,true),
-                    DashboardText($"{progress:0.#}%   已完成 {completed} / {tasks.Length}",15,true),Meter(progress,progress==100?"JiraPositiveText":IslandTheme.Accent)}
+                    Margin = new Thickness(11),
+                    Children ={DashboardText(name,15,true),
+                    DashboardText($"{tasks.Length} 个任务 · 计划 {tasks.Sum(Planned):0.##} h · 实际 {tasks.Sum(Actual):0.##} h",11)}
                 };
-                var release = tasks.SelectMany(x => x.Releases).FirstOrDefault(v => v.Name == group.Key.Version);
-                if (release != null)
+                var head = new Border { Child = header, BorderThickness = new Thickness(0, 4, 0, 0) };
+                head.SetResourceReference(Border.BorderBrushProperty, color);
+                head.SetResourceReference(Border.BackgroundProperty, IslandTheme.Tile);
+                SetDock(head, Dock.Top); panel.Children.Add(head);
+                var items = new StackPanel { Margin = new Thickness(8) };
+                foreach (var t in tasks)
                 {
-                    var status = release.Released switch { true => "已发布", false => "未发布", _ => "未提供发布状态" };
-                    body.Children.Insert(1, DashboardText(status + (string.IsNullOrWhiteSpace(release.Date) ? "" : "   ·   发布日期 " + release.Date)));
+                    var p = Planned(t); var a = Actual(t);
+                    var text = new StackPanel
+                    {
+                        Children ={DashboardText(t.Key+"    ·    "+t.Status,11),DashboardText(t.Summary,13,true),
+                        DashboardText($"计划 {p:0.##} h   /   实际 {a:0.##} h",12),Meter(p==0?0:(double)(a/p*100),color),
+                        DashboardText($"开发 {t.Developer}    经办 {t.Assignee}",11)}
+                    };
+                    var item = Card(text, 11); item.SetResourceReference(Border.BackgroundProperty, IslandTheme.MessageCard); item.Margin = new Thickness(0, 0, 0, 9);
+                    item.ToolTip = t.Summary + "\n点击在 Jira 打开"; item.Cursor = System.Windows.Input.Cursors.Hand;
+                    item.MouseLeftButtonUp += (_, _) => OpenTask(t);
+                    items.Children.Add(item);
                 }
-                foreach (var field in new[] { 1, 0, 2 })
-                {
-                    var line = DashboardText($"{JiraTotalGroup.Labels[field][2..]}工时       计划 {tasks.Sum(t => Hours(t, field)):0.##} h        实际 {tasks.Sum(t => Hours(t, field + 3)):0.##} h");
-                    line.Margin = new Thickness(0, 4, 0, 4); body.Children.Add(line);
-                }
-                foreach (var stage in tasks.GroupBy(Stage).OrderBy(g => g.Key))
-                {
-                    var label = DashboardText("●  " + new[] { "设计中", "开发中", "测试中", "已完成" }[stage.Key] + "   " + stage.Count(), 13, true);
-                    label.Margin = new Thickness(0, 14, 0, 6); body.Children.Add(label);
-                    var keys = new WrapPanel();
-                    foreach (var t in stage) { var b = Command(t.Key, () => OpenTask(t)); b.ToolTip = t.Summary; b.Margin = new Thickness(0, 2, 5, 2); keys.Children.Add(b); }
-                    body.Children.Add(keys);
-                }
-                var card = Card(body, 17); card.Margin = new Thickness(0, 0, 12, 12); versions.Children.Add(card);
+                panel.Children.Add(Scroll(items));
+                var lane = Card(panel, 0); lane.Width = Math.Max(252, (host.ActualWidth - 40) / 4); lane.Margin = new Thickness(0, 0, 10, 0); lanes.Children.Add(lane);
             }
-            var summary = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
-            var distinct = visible.SelectMany(x => x.Releases.Select(r => (x.Project, r.Name, r.Released))).Distinct().ToArray();
-            var entries = new[]{
-                ("关联版本",distinct.Length==0?$"{visible.SelectMany(Versions).Distinct().Count()} 组":$"{distinct.Length} 个 · 已发布 {distinct.Count(v=>v.Released==true)} 个"),
-                ("任务与计划工时",$"{visible.Length} 个任务 · {planned:0.##} h"),
-                ("任务完成率",$"{100d*done/visible.Length:0.#}%")};
-            foreach (var entry in entries)
+            if (grouping.SelectedIndex == 1)
             {
-                var metric = Card(new StackPanel { Children = { DashboardText(entry.Item1), DashboardText(entry.Item2, 18, true) } });
-                metric.Margin = new Thickness(0, 0, 12, 0); summary.Children.Add(metric);
+                foreach (var group in visible.GroupBy(t => string.IsNullOrWhiteSpace(t.Assignee) ? "未分配" : t.Assignee)) Lane(group.Key, group.ToArray(), IslandTheme.Accent);
             }
-            var report = new StackPanel { Children = { summary, versions } };
-            host.Child = Scroll(report);
+            else
+            {
+                string[] labels = ["设计中", "开发中", "测试中", "已完成"];
+                string[] colors = [IslandTheme.Accent, "JiraActionBlue", "JiraInProgressText", "JiraPositiveText"];
+                for (int n = 0; n < 4; n++) Lane(labels[n], visible.Where(t => Stage(t) == n).ToArray(), colors[n]);
+            }
+            var laneScroll = new ScrollViewer { Content = lanes, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            laneScroll.Resources[typeof(ScrollBar)] = Resources["IslandBidirectionalScrollBar"];
+            laneScroll.SizeChanged += (_, e) => { foreach (Border lane in lanes.Children) lane.Width = Math.Max(252, (e.NewSize.Width - 42) / 4); };
+            host.Child = laneScroll;
         }
-        if (index == 1)
-        {
-            var order = Button("按计划工时排序"); order.Click += (_, _) => { sorted = !sorted; order.Content = sorted ? "恢复原顺序" : "按计划工时排序"; Render(); };
-            actions.Children.Add(order);
-        }
+        var order = Button("按计划工时排序"); order.Click += (_, _) => { sorted = !sorted; order.Content = sorted ? "恢复原顺序" : "按计划工时排序"; Render(); };
         actions.Children.Add(Command("导出工时报表", () => ExportReport(visible, info)));
         foreach (var box in new[] { project, version, person, grouping }) box.SelectionChanged += (_, _) => Render();
         search.TextChanged += (_, _) => Render();
